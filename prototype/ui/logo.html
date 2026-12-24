@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: новый знак</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  html, body { height: auto; min-height: 100%; overflow: auto; }
+  body { background: var(--mica); color: var(--text); }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 40px; display: grid; gap: 16px; }
+  .top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 16px; }
+  .v { background: var(--card-solid); border: 1px solid var(--card-stroke); border-radius: 8px; padding: 20px; display: grid; gap: 16px; align-content: start; }
+  .v header { display: flex; flex-wrap: wrap; gap: 20px; align-items: center; }
+  .v header > div { flex: 1 1 200px; min-width: 0; display: grid; gap: 6px; }
+  .v svg { display: block; flex: none; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chip { display: flex; align-items: center; justify-content: space-evenly; gap: 6px; min-height: 64px; border-radius: 6px; padding: 8px; }
+  .l { background: #e6ecf5; color: #1b1b1b; } .d { background: #1d2430; color: #fff; }
+  .bar { display: flex; align-items: center; gap: 6px; height: 48px; border-radius: 6px; padding: 0 4px; overflow: hidden; }
+  .p { display: flex; align-items: center; height: 40px; border-radius: 20px; border: 1px solid #00000029; background: #ffffffb3; flex: none; }
+  .d .p { border-color: #ffffff12; background: #ffffff0d; }
+  .p > i { width: 38px; height: 38px; display: grid; place-items: center; }
+  .p > span { font: 600 13px/16px var(--font-small); padding-right: 14px; }
+  .lab { margin-bottom: 6px; font: 12px/16px var(--font-small); color: var(--text-2); }
+  @media (max-width: 480px) { .row { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+/* Варианты знака Reco. Каждый рисуется под точный размер: края полосок попадают в целые точки экрана,
+   как потом будет в crates/reco/src/icon.rs. Слой a — основной, b — приглушённый. */
+
+const INKS = {
+  coral: { name: 'Коралл', stops: ['#ffb27a', '#ff5a47', '#e01e5a'], glow: '#ff4a3d' },
+  ice: { name: 'Лёд', stops: ['#b4fff4', '#38c8ff', '#3b6cff'], glow: '#2f9bea' },
+  lime: { name: 'Лайм', stops: ['#f0ff8a', '#8be84f', '#12b886'], glow: '#5fd35a' },
+};
+const RED = '#e0372b';
+
+const pill = (x, y, w, h, r = Math.min(w, h) / 2) => `<rect x="${+x.toFixed(3)}" y="${+y.toFixed(3)}" width="${+w.toFixed(3)}" height="${+Math.max(h, 0).toFixed(3)}" rx="${+r.toFixed(3)}"/>`;
+/* n полосок поровну на s точек, ширина и промежуток целые */
+function cols(s, n, part) {
+  const big = s >= 40, g = big ? s * part : Math.max(1, Math.round(s * part)), w = big ? (s - g * (n - 1)) / n : Math.floor((s - g * (n - 1)) / n);
+  const from = big ? 0 : Math.floor((s - w * n - g * (n - 1)) / 2);
+  return { w, g, x: i => from + i * (w + g), snap: v => big ? v : Math.round(v) };
+}
+
+const MARKS = {
+  /* Круг записи, нарезанный на полоски: волна проходит через него просветом. Мелко — сами полоски идут волной */
+  disc: s => {
+    const n = s < 14 ? 3 : s < 40 ? 5 : 7, c = cols(s, n, s < 40 ? .07 : .045), r = s / 2, a = [], b = [];
+    for (let i = 0; i < n; i++) {
+      const x = c.x(i), d = (x + c.w / 2 - r) * .93, h = Math.sqrt(Math.max(0, r * r - d * d)), wave = Math.sin((i + .5) / n * Math.PI * 2);
+      if (s < 40) {
+        const high = Math.round((n === 3 ? [.5, 1, .67] : [.5, .8, .56, .8, .5])[i] * s), top = Math.round((s - high) / 2 - (n === 3 ? 0 : wave * s * .1));
+        a.push(pill(x, top, c.w, high)); continue;
+      }
+      const mid = r - wave * s * .22, gap = s * .055, m = mid - gap / 2;
+      a.push(pill(x, r - h, c.w, m - r + h)); b.push(pill(x, m + gap, c.w, r + h - m - gap));
+    }
+    return { a, b };
+  },
+  /* Волна из точек, как на матричном табло: чем дальше точка от волны, тем она мельче и бледнее */
+  dots: s => {
+    if (s >= 40) {
+      const n = s < 60 ? 7 : 9, step = s / n, a = [], b = [];
+      for (let i = 0; i < n; i++) for (let k = 0; k < n; k++) {
+        const x = (i + .5) * step, y = (k + .5) * step, edge = Math.hypot(x - s / 2, y - s / 2) / (s / 2); if (edge > 1.02) continue;
+        const far = Math.abs(y - s / 2 + Math.sin((i + .5) / n * Math.PI * 2) * s * .25) / step, w = step * Math.max(.2, .92 - far * .3);
+        (far < 1.3 ? a : b).push(pill(x - w / 2, y - w / 2, w, w));
+      }
+      return { a, b };
+    }
+    const n = 5, tiny = s < 14, w = tiny ? 2 : cols(s, n, .07).w, g = tiny ? 0 : cols(s, n, .07).g, from = Math.floor((s - w * n - g * (n - 1)) / 2);
+    const on = [[1, 2], [0, 1], [1, 2, 3], [3, 4], [2, 3]];
+    return { a: on.flatMap((ks, i) => ks.map(k => pill(from + i * (w + g), from + k * (w + g), w, w, tiny ? 0 : w * .25))), b: [] };
+  },
+  /* Три полоски уровня звука складываются в букву R */
+  mono: s => {
+    const big = s >= 40, w = big ? s * .235 : Math.max(2, Math.round(s * .21)), g = big ? s * .085 : Math.max(1, Math.round(s * .09));
+    const all = w * 3 + g * 2, x = big ? (s - all) / 2 : Math.floor((s - all) / 2), q = big ? v => v : Math.round, u = q(s * .04), end = s - u;
+    const waist = q(s * .5);
+    return { a: [pill(x, u, w, end - u), pill(x + w + g, u, w, w), pill(x + w + g, waist - q(w * .35), w, w), pill(x + 2 * (w + g), u + q(s * .1), w, waist - u - q(s * .1) - g * .5)], b: [pill(x + 2 * (w + g), waist + g * .5 + q(s * .06), w, end - waist - g * .5 - q(s * .06))] };
+  },
+  /* Круг, разрезанный цифровым импульсом */
+  cut: (s, id) => {
+    const q = s >= 40 ? v => v : v => Math.round(v), r = s / 2, t = s >= 40 ? s * .075 : Math.max(1, Math.round(s * .085)), odd = s < 40 && t % 2 ? .5 : 0;
+    const X = [q(s * .3), q(s * .5), q(s * .7)].map(v => v + odd), Y = [q(s * .5), q(s * .24), q(s * .76)].map(v => v + odd);
+    const line = `M${-s} ${Y[0]}H${X[0]}V${Y[1]}H${X[1]}V${Y[2]}H${X[2]}V${Y[0]}H${s * 2}`;
+    return { line, t,
+      defs: `<mask id="${id}m" maskUnits="userSpaceOnUse" x="0" y="0" width="${s}" height="${s}"><rect width="${s}" height="${s}" fill="#fff"/><path d="${line}" fill="none" stroke="#000" stroke-width="${t}" stroke-linejoin="round"/></mask><clipPath id="${id}t"><path d="${line}V${-s}H${-s}Z"/></clipPath><clipPath id="${id}l"><path d="${line}V${s * 2}H${-s}Z"/></clipPath>`,
+      a: [`<g mask="url(#${id}m)"><circle cx="${r}" cy="${r}" r="${r}" clip-path="url(#${id}t)"/></g>`],
+      b: [`<g mask="url(#${id}m)"><circle cx="${r}" cy="${r}" r="${r}" clip-path="url(#${id}l)"/></g>`] };
+  },
+  /* Нынешний знак, для сравнения */
+  now: s => ({ a: [[3, 6.5, 9.5], [6.33, 3.5, 12.5], [9.66, 5.5, 10.5], [13, 7, 9]].map(([x, t, b]) => pill((x - .75) * s / 16, (t - .75) * s / 16, 1.5 * s / 16, (b - t + 1.5) * s / 16)), b: [] }),
+};
+
+let uid = 0;
+const svg = (s, body, defs = '') => `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true"><defs>${defs}</defs>${body}</svg>`;
+const place = (at, m, fa, fb, dim) => `<g transform="translate(${at} ${at})"><g fill="${fa}">${m.a.join('')}</g><g fill="${fb}" opacity="${dim}">${m.b.join('')}</g></g>`;
+
+/* Знак ожидания: одним цветом, как соседние значки */
+function idle(kind, s, ink = 'currentColor') {
+  const id = 'k' + uid++, pad = kind === 'now' ? 0 : Math.round(s * .06), m = MARKS[kind](s - pad * 2, id);
+  return svg(s, place(pad, m, ink, ink, kind === 'mono' ? 1 : .5), m.defs);
+}
+/* Знак записи: красный круг и белая волна, его видно и без различения цвета */
+function rec(kind, s) {
+  const id = 'k' + uid++, r = s / 2, disc = `<circle cx="${r}" cy="${r}" r="${r}" fill="${RED}"/>`;
+  if (kind === 'now') return svg(s, disc + `<g fill="#fff">${[[5, 6.8, 9.2], [8, 4.6, 11.4], [11, 6.2, 9.8]].map(([x, t, b]) => pill((x - .8) * s / 16, (t - .8) * s / 16, 1.6 * s / 16, (b - t + 1.6) * s / 16)).join('')}</g>`);
+  if (kind === 'cut') { const m = MARKS.cut(s, id); return svg(s, `${disc}<path d="${m.line}" fill="none" stroke="#fff" stroke-width="${m.t}" stroke-linejoin="round" clip-path="url(#${id}c)"/>`, `<clipPath id="${id}c"><circle cx="${r}" cy="${r}" r="${r}"/></clipPath>`); }
+  let k = Math.round(s * .56); if ((s - k) % 2) k--;
+  const m = MARKS[kind](k, id);
+  return svg(s, disc + place((s - k) / 2, m, '#fff', '#fff', kind === 'mono' ? 1 : .75), m.defs);
+}
+/* Иконка программы: тёмная плитка, светящийся знак */
+function app(kind, s, ink) {
+  if (kind === 'now') return rec('now', s);
+  const id = 'k' + uid++, { stops, glow } = INKS[ink], big = s >= 40;
+  let k = Math.round(s * (big ? .62 : .75)); if ((s - k) % 2) k--;
+  const m = MARKS[kind](k, id), at = (s - k) / 2, r = s * .235, e = big ? s / 128 : .5;
+  const grad = (n, cs) => `<linearGradient id="${id}${n}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${k}" y2="${k}">${cs.map((c, i) => `<stop offset="${i / (cs.length - 1)}" stop-color="${c}"/>`).join('')}</linearGradient>`;
+  return svg(s, `<rect width="${s}" height="${s}" rx="${r}" fill="url(#${id}bg)"/>${big ? `<rect width="${s}" height="${s}" rx="${r}" fill="url(#${id}gl)"/>` : ''}<rect x="${e / 2}" y="${e / 2}" width="${s - e}" height="${s - e}" rx="${r - e / 2}" fill="none" stroke="url(#${id}ed)" stroke-width="${e}"/>${place(at, m, `url(#${id}a)`, `url(#${id}a)`, kind === 'mono' ? 1 : kind === 'dots' ? .38 : .5)}`,
+    `${m.defs || ''}${grad('a', stops)}<linearGradient id="${id}bg" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2a303b"/><stop offset="1" stop-color="#0d1016"/></linearGradient><linearGradient id="${id}ed" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".34"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient><radialGradient id="${id}gl" cx=".5" cy=".5" r=".55"><stop stop-color="${glow}" stop-opacity=".34"/><stop offset="1" stop-color="${glow}" stop-opacity="0"/></radialGradient>`);
+}
+
+const Q = new URLSearchParams(location.search);
+let ink = INKS[Q.get('ink')] ? Q.get('ink') : 'coral';
+document.documentElement.dataset.theme = Q.get('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+const LIST = [
+  ['disc', 'А. Диск', 'Круг записи, нарезанный на полоски. Волна проходит через него просветом.'],
+  ['dots', 'Б. Точки', 'Волна из светящихся точек, как на матричном табло.'],
+  ['mono', 'В. Буква R', 'Полоски уровня звука складываются в первую букву имени.'],
+  ['cut', 'Г. Импульс', 'Круг, разрезанный цифровым сигналом. Самый простой рисунок.'],
+  ['now', 'Сейчас', 'Нынешний знак, для сравнения.'],
+];
+const strip = (k, c) => `<div class="bar ${c}"><span class="p"><i>${idle(k, 20)}</i></span><span class="p"><i>${rec(k, 22)}</i><span>12:47</span></span></div>`;
+const sizes = (k, c) => `<div class="chip ${c}">${[48, 32, 24, 16].map(s => app(k, s, ink)).join('')}</div>`;
+const draw = () => {
+  document.getElementById('app').innerHTML = `<div class="top"><h1 class="t-title">Новый знак Reco</h1><div class="seg" role="group" aria-label="Цвет иконки программы">${Object.entries(INKS).map(([k, i]) => `<button class="btn ${k === ink ? 'accent' : ''}" aria-pressed="${k === ink}" data-ink="${k}">${i.name}</button>`).join('')}</div></div>
+  <div class="grid">${LIST.map(([k, name, text]) => `<section class="v" data-kind="${k}"><header>${app(k, 144, ink)}<div><h2 class="t-strong">${name}</h2><p>${text}</p></div></header>
+    <div><p class="lab">Иконка программы: 48, 32, 24 и 16 точек</p><div class="row">${sizes(k, 'l')}${sizes(k, 'd')}</div></div>
+    <div><p class="lab">Виджет в панели задач: ждёт и пишет</p><div class="row">${strip(k, 'l')}${strip(k, 'd')}</div></div></section>`).join('')}</div>`;
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-ink]'); if (b) { ink = b.dataset.ink; draw(); document.querySelector(`[data-ink="${ink}"]`).focus(); } });
+draw();
+</script>
+</body>
+</html>

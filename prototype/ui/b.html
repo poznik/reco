@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: направление Б, лента с итогами и страница встречи</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+  .main.at-meeting { grid-template-columns: 48px minmax(0, 1fr); }
+  .nav { display: flex; flex-direction: column; gap: 4px; padding: 4px; min-height: 0; overflow: hidden auto; }
+  .nav .nav-title { padding: 14px 12px 4px; color: var(--text-2); font: 600 12px/16px var(--font-small); white-space: nowrap; }
+  .nav .end { margin-top: auto; }
+  .nav a.nav-item { color: inherit; text-decoration: none; }
+  .nav .app-ico { width: 16px; height: 16px; border-radius: 4px; } .nav .app-ico .ic { font-size: 9px; }
+  .at-meeting .nav span:not(.app-ico), .at-meeting .nav .nav-title { display: none; }
+  .at-meeting .nav .nav-item { padding: 0 12px; }
+
+  .content { min-width: 0; min-height: 0; background: var(--layer); border: 1px solid var(--card-stroke); border-width: 1px 0 0 1px; border-radius: 8px 0 0 0; overflow: auto; }
+  .feed { max-width: 940px; padding: 24px 36px 48px; }
+  .feed-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 4px; min-height: 36px; }
+  .day { display: flex; align-items: baseline; gap: 12px; padding: 28px 0 10px; }
+  .day h2 { font: 600 20px/28px var(--font-display); }
+
+  .live { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 16px 32px; align-items: center; padding: 20px; margin-top: 20px; }
+  .live .timer { font: 600 28px/36px var(--font-display); }
+  .live .acts { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+
+  .entry { position: relative; display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 0 12px; padding: 16px 16px 14px; margin-bottom: 4px; }
+  .entry.sel { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .entry .when { display: grid; align-content: start; gap: 2px; }
+  .entry .when b { font: 600 14px/24px var(--font); }
+  .entry .check { margin-top: 8px; opacity: 0; } .entry:hover .check, .entry .check:focus-visible, .selecting .entry .check { opacity: 1; }
+  .entry-open { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; font: 600 16px/24px var(--font); padding-right: 108px; text-wrap: pretty; }
+  .entry-open:hover { color: var(--accent-text); }
+  .entry .quick { position: absolute; right: 10px; top: 10px; display: flex; gap: 2px; opacity: 0; }
+  .entry:hover .quick, .entry:focus-within .quick { opacity: 1; }
+  .entry .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text-2); margin: 2px 0 0; }
+  .entry .sub .app-ico { width: 16px; height: 16px; border-radius: 4px; } .entry .sub .app-ico .ic { font-size: 9px; }
+  .entry .about { margin-top: 10px; line-height: 21px; max-width: 76ch; text-wrap: pretty; }
+  .entry .dec { margin-top: 8px; display: grid; gap: 4px; }
+  .entry .dec li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; max-width: 76ch; }
+  .entry .dec .ic { margin-top: 4px; color: var(--success); }
+  .entry .foot { display: flex; gap: 16px; align-items: center; margin-top: 10px; color: var(--text-2); font: 12px/16px var(--font-small); }
+  .entry .more { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--divider); max-width: 76ch; }
+  .entry .infobar { margin-top: 12px; }
+  .hit { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; width: 100%; border: 0; background: none; text-align: left; padding: 4px 8px; margin: 0 -8px; border-radius: 4px; }
+  .hit:hover { background: var(--subtle-hover); }
+
+  .selbar { position: sticky; bottom: 16px; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 8px 8px 16px; border-radius: 8px; background: var(--flyout); border: 1px solid var(--flyout-stroke); box-shadow: var(--shadow-flyout); margin-top: 16px; }
+
+  .meet { height: 100%; display: flex; flex-direction: column; }
+  .mhead { flex: none; padding: 20px 28px 14px 32px; display: grid; gap: 8px; }
+  .mhead h1 { text-wrap: balance; max-width: 30em; }
+  .cmd { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 2px 0 0 -10px; }
+  .player { flex: none; display: grid; grid-template-columns: auto auto minmax(80px, 1fr) auto auto; align-items: center; gap: 12px; margin: 0 28px 0 32px; padding: 8px 16px 8px 8px; }
+  .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); margin-top: 14px; border-top: 1px solid var(--divider); }
+  .col { min-width: 0; min-height: 0; overflow: auto; padding: 20px 32px 40px; }
+  .col.text { background: var(--mica); padding: 20px 24px 40px; }
+  .col .summary { max-width: 66ch; } .col .summary p, .col .summary li { font-size: 15px; line-height: 23px; }
+  .col-head { display: flex; justify-content: space-between; align-items: center; min-height: 28px; margin-bottom: 8px; }
+  .col-head h2 { font: 600 20px/28px var(--font-display); }
+  .pivot { display: none; }
+
+  /* Разговор как переписка: свои реплики справа */
+  .msg { display: grid; grid-template-columns: 32px minmax(0, auto) 40px; gap: 0 10px; justify-content: start; margin-top: 12px; }
+  .msg.mine { justify-content: end; grid-template-columns: 40px minmax(0, auto); }
+  .ava { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font: 600 12px/1 var(--font-small); color: var(--layer-solid); }
+  .bubble { background: var(--card-solid); border: 1px solid var(--card-stroke); border-radius: 8px; padding: 8px 12px 9px; max-width: 54ch; cursor: pointer; }
+  .mine .bubble { background: color-mix(in srgb, var(--accent) 14%, var(--layer-solid)); }
+  .bubble p { line-height: 21px; text-wrap: pretty; }
+  .now .bubble { box-shadow: 0 0 0 2px var(--accent); } .flash .bubble { box-shadow: 0 0 0 2px var(--caution); }
+  .msg .at { align-self: end; color: var(--text-3); font: 12px/16px var(--font-small); padding: 0 0 6px; border: 0; background: none; text-align: left; }
+  .msg:hover .at { color: var(--accent-text); }
+
+  @media (max-width: 1040px) {
+    .main { grid-template-columns: 48px minmax(0, 1fr); }
+    .nav span:not(.app-ico), .nav .nav-title { display: none; }
+    .feed { padding: 20px 24px 40px; }
+  }
+  @media (max-width: 859px) {
+    .main, .main.at-meeting { grid-template-columns: minmax(0, 1fr); } .nav { display: none; }
+    .content { border-left: 0; border-radius: 0; }
+    .feed { padding: 12px 16px 32px; } .day { padding-top: 20px; }
+    .live { grid-template-columns: minmax(0, 1fr); padding: 16px; margin-top: 12px; }
+    .entry { grid-template-columns: minmax(0, 1fr); padding: 12px; } .entry .when { display: flex; gap: 8px; align-items: center; } .entry .when .check { margin: 0 0 0 auto; order: 3; } .entry .quick { display: none; } .entry-open { padding-right: 0; }
+    .mhead { padding: 12px 16px; } .mhead h1 { font-size: 20px; line-height: 26px; text-wrap: pretty; }
+    .cmd .lbl { display: none; }
+    .player { margin: 0 16px; gap: 8px; } .player .skip, .player .keep { display: none; }
+    .pivot { display: flex; padding: 0 8px; margin-top: 8px; } .cols { grid-template-columns: minmax(0, 1fr); margin-top: 0; }
+    .cols.sum .text, .cols.text .sum { display: none; } .col { padding: 12px 16px 32px; } .col.text { padding: 8px 12px 32px; }
+    .col-head h2, .col.text .col-head { display: none; } .col-head { justify-content: flex-end; }
+  }
+  .only-narrow { display: none; }
+  .feed-filters { display: none; gap: 8px; } .feed-filters .select { min-width: 0; flex: 1; }
+  @media (max-width: 859px) { .only-narrow { display: inline-flex; } .feed-filters { display: flex; } .feed-head { display: grid; gap: 8px; } }
+</style>
+</head>
+<body>
+<div id="app" class="window"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+const open = new Set();
+Acts['expand'] = el => { open.has(el.dataset.id) ? open.delete(el.dataset.id) : open.add(el.dataset.id); draw(); };
+Acts['fix-in'] = (el, ev) => { if (el.dataset.arg === 'listen') openMeeting(el.dataset.id); S.id = el.dataset.id; Acts[el.dataset.arg](el, ev); };
+
+function nav() {
+  const on = k => S.page === 'list' && (k === 'all' ? S.app === 'all' && S.st === 'all' : k === 'bad' ? S.st === 'bad' : S.app === k);
+  const item = (k, icon, text, count, cls = '') => `<button class="nav-item ${on(k) ? 'on' : ''}" data-act="only" data-arg="${APPS[k] ? 'app:' + k : k}" title="${text}">${icon}<span>${text}</span>${count ? `<span class="count ${cls}">${count}</span>` : ''}</button>`;
+  const bad = S.meetings.filter(isBad).length;
+  return `<nav class="nav" aria-label="Разделы">${item('all', ic('list'), 'Все записи', S.meetings.length)}${item('bad', ic('warn'), 'Нужна помощь', bad, 'bad')}
+    <div class="nav-title">Программы</div>${Object.keys(APPS).filter(k => S.meetings.some(m => m.app === k)).map(k => item(k, appIco(k), APPS[k].name, S.meetings.filter(m => m.app === k).length)).join('')}
+    <a class="nav-item end" href="${page('settings.html')}" title="Настройки">${ic('settings')}<span>Настройки</span></a></nav>`;
+}
+
+const live = m => `<section class="card live" aria-label="Идёт запись"><div><div class="row-flex st rec" style="gap:12px"><span class="rec-dot"></span><span class="timer num js-rec">${recClock()}</span></div>
+  <button class="entry-open" style="padding:0;margin-top:4px" data-act="open" data-id="${m.id}">${hl(topicOf(m), S.q)}</button><div class="c2" style="margin-top:2px">${APPS[m.app].name}, ${m.people.map(p => hl(p, S.q)).join(', ')}</div></div>
+  <div style="display:grid;gap:10px">${meters()}</div>
+  <div class="acts"><button class="btn stop" data-act="rec-stop">${ic('stop', 's14')}Стоп</button><button class="btn" data-act="rec-drop">Не сохранять эту встречу</button></div></section>`;
+
+function entry(r) {
+  const m = r.m, s = m.status === 'ok' && m.summary, big = open.has(m.id);
+  const counts = s ? [[s.decisions.length, 'решение', 'решения', 'решений'], [s.tasks.length, 'задача', 'задачи', 'задач'], [s.open.length, 'вопрос', 'вопроса', 'вопросов']].filter(c => c[0]).map(c => plural(...c)).join(', ') : '';
+  const body = r.hits.length ? `<div style="margin-top:10px;display:grid;gap:2px">${r.hits.slice(0, 3).map(h => `<button class="hit" data-act="open" data-id="${m.id}" data-goto="${h.i}"><span class="num c3">${clock(h.t)}</span><span><b class="t-strong">${esc(spk(m, h.who))}.</b> ${snippet(h.text, S.q, 90)}</span></button>`).join('')}</div>`
+    : s ? (big ? '' : `<p class="about">${hl(s.about, S.q)}</p>${s.decisions.length ? `<ul class="dec">${s.decisions.slice(0, 2).map(d => `<li>${ic('check', 's12')}<span>${hl(d, S.q)}</span></li>`).join('')}</ul>` : ''}`) : '';
+  return `<article class="card entry ${S.sel.has(m.id) ? 'sel' : ''}">
+    <div class="when"><b class="num">${m.start}</b><span class="t-caption c2">${dur(m.min)}</span><input class="check" type="checkbox" data-act="pick" data-id="${m.id}" ${S.sel.has(m.id) ? 'checked' : ''} aria-label="Выделить: ${esc(topicOf(m))}"></div>
+    <div style="min-width:0"><button class="entry-open ${m.topic ? '' : 'c2'}" data-act="open" data-id="${m.id}">${hl(topicOf(m), S.q)}</button>
+      <div class="sub">${appIco(m.app)}<span>${m.people.length ? m.people.map(p => hl(p, S.q)).join(', ') : 'Участники неизвестны'}</span></div>
+      ${m.status === 'work' ? `<div style="margin-top:10px;max-width:420px">${statusHtml(m, { long: true })}<div class="progress" style="margin-top:8px"><i class="js-bar" data-id="${m.id}" style="width:${m.work.pct}%"></i></div></div>` : ''}
+      ${m.status === 'err' || m.status === 'net' ? errHtml(m).replace(/data-act="([^"]+)"/g, `data-act="fix-in" data-id="${m.id}" data-arg="$1"`) : ''}
+      ${body}${big && s ? `<div class="more">${summaryHtml(m)}</div>` : ''}
+      ${s ? `<div class="foot"><span>${counts}</span><button class="link" data-act="expand" data-id="${m.id}">${big ? 'Свернуть' : 'Все итоги'}</button></div>` : ''}</div>
+    <div class="quick">${s ? `<button class="btn subtle icon" data-act="copy" data-id="${m.id}" title="Копировать итоги" aria-label="Копировать итоги">${ic('copy')}</button>` : ''}<button class="btn subtle icon" data-act="more" data-id="${m.id}" title="Ещё" aria-label="Ещё">${ic('more')}</button></div></article>`;
+}
+
+function feed() {
+  const rows = find(), rec = rows.find(r => r.m.status === 'rec'), rest = rows.filter(r => r !== rec), n = S.sel.size;
+  const title = S.q ? `Найдено: ${plural(rows.length, 'встреча', 'встречи', 'встреч')}` : S.st === 'bad' ? 'Нужна помощь' : S.app !== 'all' ? APPS[S.app].name : 'Записи';
+  return `<div class="feed ${n ? 'selecting' : ''}"><div class="feed-head"><h1 class="t-title">${title}</h1><div class="feed-filters">${appSelect()}${stSelect()}</div></div>
+    ${rec ? live(rec.m) : ''}${rows.length ? byDay(rest).map(d => `<div class="day"><h2>${dayTitle(d.date)}</h2><span class="c3">${daySum(d)}</span></div>${d.rows.map(entry).join('')}`).join('') : `<div style="min-height:420px;display:grid">${nothingFound()}</div>`}
+    ${n ? `<div class="selbar"><span class="t-strong grow">Выбрано: ${n}</span><button class="btn" data-act="copy" data-arg="sel">${ic('copy')}Копировать итоги</button><button class="btn" data-act="export" data-arg="sel">Экспорт…</button><button class="btn" data-act="retry" data-arg="sel">Повторить этап…</button><button class="btn danger" data-act="del" data-arg="sel">Удалить</button><button class="btn subtle icon" data-act="sel-clear" title="Снять выделение" aria-label="Снять выделение">${ic('x', 's14')}</button></div>` : ''}</div>`;
+}
+
+const initials = n => n.startsWith('Собеседник') ? '?' : n.split(' ').map(x => x[0]).join('').slice(0, 2);
+const talk = m => m.status === 'work' ? `<div class="empty">${ic('message')}<p>Разговор появится, когда закончится расшифровка. Звук уже можно слушать.</p></div>` : m.lines.map((l, i) => l[1] === 'me'
+  ? `<div class="msg mine" data-line="${i}"><button class="at num" data-act="line" title="Слушать с этого места" style="text-align:right">${clock(l[0])}</button><div class="bubble" data-act="line"><p class="selectable">${hl(l[2], S.q)}</p></div></div>`
+  : `<div class="msg" data-line="${i}"><span class="ava bg-${l[1]}">${initials(spk(m, l[1]))}</span><div class="bubble" data-act="line">${whoBtn(m, l[1])}<p class="selectable">${hl(l[2], S.q)}</p></div><button class="at num" data-act="line" title="Слушать с этого места">${clock(l[0])}</button></div>`).join('');
+
+function meeting() {
+  const m = cur(), live = m.status === 'rec';
+  return `<div class="meet"><header class="mhead">${topicHtml(m, 't-title')}${metaHtml(m)}${peopleHtml(m)}
+    ${live ? '' : `<div class="cmd"><button class="btn subtle" data-act="copy" title="Копировать итоги">${ic('copy')}<span class="lbl">Копировать итоги</span></button><button class="btn subtle" data-act="export" title="Экспорт">${ic('export')}<span class="lbl">Экспорт…</span></button><button class="btn subtle" data-act="retry" title="Повторить этап с другой моделью">${ic('refresh')}<span class="lbl">Повторить этап…</span></button><button class="btn subtle icon" data-act="more" title="Ещё" aria-label="Ещё">${ic('more')}</button></div>`}
+    ${swapHtml(m)}${errHtml(m)}</header>
+    ${live ? recBody(m) : `<div class="card player">${m.noaudio ? `<div style="grid-column:1/-1;padding-left:8px">${noAudioHtml(m)}</div>` : `<div class="row-flex" style="gap:2px"><button class="btn subtle icon skip" data-act="skip" data-arg="-10" title="На 10 секунд назад" aria-label="На 10 секунд назад">${ic('back10')}</button>${playBtn('accent')}</div><span class="num t-caption js-pt">0:00</span>${waveHtml(m, 32)}<span class="num t-caption c2">${clock(m.min * 60)}</span><div class="row-flex">${rateBtn()}<span class="t-caption c3 keep">Звук до ${audioTill(m)}</span></div>`}</div>
+    <div class="pivot"><button data-act="tab" data-arg="sum" class="${S.tab === 'sum' ? 'on' : ''}">Итоги</button><button data-act="tab" data-arg="text" class="${S.tab === 'text' ? 'on' : ''}">Разговор</button></div>
+    <div class="cols ${S.tab}"><section class="col sum" data-scroll="s-${m.id}"><div class="col-head"><h2>Итоги</h2>${m.status === 'ok' && !S.editSum ? `<button class="btn subtle small" data-act="sum-edit">${ic('edit', 's14')}Изменить</button>` : ''}</div>${summaryHtml(m)}</section>
+      <section class="col text" data-scroll="t-${m.id}"><div class="col-head"><h2>Разговор</h2></div>${talk(m)}</section></div>`}</div>`;
+}
+
+const View = {
+  searchLeaves: true, tapSelects: true,
+  render: () => `<header class="titlebar"><div class="tb-left">${S.page === 'meeting' ? `<button class="btn subtle icon" data-act="back" title="К записям" aria-label="К записям" style="margin-left:-8px">${ic('back')}</button>` : ''}${recoIcon('idle', 16)}<span class="tb-name">Reco</span></div>${searchBox()}<div class="tb-right"><a class="btn subtle icon only-narrow" href="${page('settings.html')}" title="Настройки" aria-label="Настройки">${ic('settings')}</a>${caps()}</div></header>
+    <main class="main at-${S.page}">${nav()}<div class="content" data-scroll="${S.page === 'list' ? 'feed' : 'm-' + S.id}">${!S.meetings.length ? noMeetings() : S.page === 'meeting' && cur() ? meeting() : feed()}</div></main>`,
+};
+draw(); showFirstHit();
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+# Движок расшифровки собирается из исходников под любой процессор с AVX2 (с 2015 года),
+# а не под тот, на котором идёт сборка. Под свой процессор выходит быстрее только на 10 %.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"

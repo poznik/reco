@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: панель из трея и значки</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  /* Рабочий стол: спокойный фон в духе обоев Windows 11, чтобы панель читалась поверх него */
+  body { background: linear-gradient(160deg, #c9dcf2, #9fbfe3 45%, #7ea6d6); }
+  :root[data-theme="dark"] body { background: linear-gradient(160deg, #14233a, #12305a 50%, #0c1f3d); }
+  .desk { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 392px; grid-template-rows: minmax(0, 1fr) 48px; }
+  .notes { padding: 24px; overflow: auto; display: grid; align-content: start; gap: 16px; }
+  .sheet { background: var(--flyout); border: 1px solid var(--flyout-stroke); border-radius: 8px; padding: 16px 20px 18px; max-width: 620px; }
+  .sheet h2 { margin-bottom: 12px; }
+  .icons { display: grid; gap: 4px; }
+  .icons button { display: grid; grid-template-columns: 96px 96px minmax(0, 1fr); gap: 12px; align-items: center; border: 0; border-radius: 4px; background: none; text-align: left; padding: 6px 8px; margin: 0 -8px; }
+  .icons button:hover { background: var(--subtle-hover); } .icons button.on { background: var(--selected); }
+  .chip { display: flex; align-items: center; justify-content: space-around; height: 40px; border-radius: 4px; padding: 0 8px; }
+  .chip.l { background: #eef1f6; color: #1b1b1b; } .chip.d { background: #1c1f25; color: #fff; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+
+  .panel-zone { grid-column: 2; padding: 0 12px 12px; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; min-height: 0; }
+  .panel { background: var(--flyout); border: 1px solid var(--flyout-stroke); border-radius: 8px; box-shadow: var(--shadow-flyout); overflow: auto; max-height: 100%; }
+  .p-head { padding: 16px 16px 14px; display: grid; gap: 12px; }
+  .p-state { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  .big { font: 600 40px/48px var(--font-display); letter-spacing: -.01em; }
+  .p-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .p-acts .full { grid-column: 1 / -1; }
+  .recent { padding: 10px 8px 8px; border-top: 1px solid var(--divider); }
+  .recent h3 { font: 600 12px/16px var(--font-small); color: var(--text-2); padding: 2px 8px 6px; }
+  .recent button { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px; width: 100%; border: 0; border-radius: 4px; background: none; text-align: left; padding: 6px 8px; } .recent button:hover { background: var(--subtle-hover); }
+  .recent .st { font: 12px/16px var(--font-small); }
+  .p-foot { display: flex; justify-content: space-between; padding: 6px 8px; border-top: 1px solid var(--divider); background: var(--info-bg); }
+  .p-foot > span:first-child { padding: 6px 8px; } .p-foot .btn:not(.accent) { color: var(--text); text-decoration: none; }
+  .two + .two { border-top: 1px solid var(--divider); padding-top: 14px; }
+
+  .taskbar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding: 0 12px; background: color-mix(in srgb, var(--mica) 88%, transparent); border-top: 1px solid var(--card-stroke); }
+  .tray { position: relative; width: 32px; height: 40px; border: 0; border-radius: 4px; background: none; display: grid; place-items: center; color: var(--text); } .tray:hover, .tray.on { background: var(--selected); }
+  .taskbar .clock { padding: 0 8px; text-align: right; font: 12px/16px var(--font-small); }
+  .toast-os { background: var(--flyout); border: 1px solid var(--flyout-stroke); border-radius: 8px; box-shadow: var(--shadow-flyout); padding: 12px 16px 16px; display: grid; gap: 8px; }
+
+  @media (max-width: 859px) {
+    .desk { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 48px; overflow: hidden; }
+    .notes { padding: 12px; max-height: 236px; } .panel-zone { grid-column: 1; width: min(392px, 100%); justify-self: end; }
+  }
+</style>
+</head>
+<body>
+<div id="app" style="height:100%"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+const STATES = {
+  idle: { icon: 'idle', name: 'Ждёт', hint: 'Знак одного цвета с соседними значками', tip: 'Reco ждёт созвон' },
+  rec: { icon: 'rec', name: 'Пишет', hint: 'Сплошной красный круг, виден краем глаза', tip: 'Reco пишет: 12:47' },
+  work: { icon: 'work', name: 'Обрабатывает', hint: 'Знак в кольце, кольцо движется', tip: 'Reco расшифровывает: 62 %' },
+  help: { icon: 'help', name: 'Нужна помощь', hint: 'Жёлтый треугольник, как в самой Windows', tip: 'Reco: итоги не готовы' },
+};
+const EXTRA = { two: ['rec', 'Два созвона сразу'], silent: ['rec', 'Звонок молчит'], ending: ['rec', 'Созвон закончился'], quiet: ['idle', 'Запись отложена'], toast: ['idle', 'Итоги готовы'], update: ['idle', 'Есть новая версия'] };
+let now = P.get('case') in STATES || P.get('case') in EXTRA ? P.get('case') : 'rec', openPanel = true, until = '16:15';
+const base = () => STATES[now] ? now : EXTRA[now][0];
+const tip = () => S.end === null ? STATES[base()].tip : `Reco закроет запись через ${S.end} с`;
+
+const recent = (skip = []) => `<div class="recent"><h3>Последние встречи</h3>${S.meetings.filter(m => m.status !== 'rec' && !skip.includes(m.id)).slice(0, 3).map(m => `<button data-act="go" data-id="${m.id}"><span class="c2 num">${m.start}</span><span style="min-width:0"><span class="clamp1" style="display:block">${esc(topicOf(m))}</span>${m.status === 'ok' ? `<span class="st ok">Итоги готовы</span>` : statusHtml(m)}</span></button>`).join('')}</div>`;
+const foot = () => `${UPD.look === 'none' ? '' : `<div class="p-foot"><span>Есть версия ${UPD.next}</span>${updBtn()}</div>`}<div class="p-foot"><a class="btn subtle" href="${page('a.html')}">Все записи</a><a class="btn subtle icon" href="${page('settings.html')}" title="Настройки" aria-label="Настройки">${ic('settings')}</a></div>`;
+const recBlock = (m, time, second) => `<div class="p-head two"><div class="p-state">${second ? '' : `<span class="rec-dot"></span>`}<span class="${second ? 'num' : 'big num js-rec'}">${time}</span></div>
+  ${recWho(m)}`;
+const recWho = m => `<div><div class="t-strong clamp2">${esc(topicOf(m))}</div><div class="row-flex c2" style="margin-top:4px;gap:6px">${appIco(m.app)}<span class="clamp1">${APPS[m.app].name}${m.people.length ? ', ' + m.people.map(surname).join(', ') : ''}</span></div></div>`;
+
+const PANEL = {
+  idle: () => `<div class="p-head"><div class="p-state">${recoIcon('idle', 20)}Жду созвон</div><p class="c2">Запишу сам, когда начнётся разговор в программах «Переговорка», «Перекличка», «Голубь» или «Большой зал».</p>
+    <div class="p-acts"><button class="btn" data-act="st" data-arg="rec">Записать сейчас</button><button class="btn" data-act="pause-menu">Не записывать до…</button></div></div>${recent()}${foot()}`,
+  quiet: () => `<div class="p-head"><div class="p-state">${ic('quiet')}Не записываю до ${until}</div><p class="c2">Созвоны до этого времени в записи не попадут.</p><div class="p-acts"><button class="btn accent full" data-act="st" data-arg="idle">Включить запись сейчас</button></div></div>${recent()}${foot()}`,
+  rec: () => `${recBlock(byId('m01'), recClock())}<div style="display:grid;gap:10px">${meters()}</div>
+    <div class="p-acts"><button class="btn stop" data-act="stop">${ic('stop', 's14')}Стоп</button><button class="btn js-pause" data-act="pause">${ic('pause', 's14')}Пауза</button><button class="btn subtle full" data-act="drop">Не сохранять эту встречу</button></div></div>${recent()}${foot()}`,
+  silent: () => `${recBlock(byId('m01'), recClock())}<div style="display:grid;gap:10px"><div class="meter mic">${ic('mic', 's14')}<span>Микрофон</span><span class="bar"><i class="js-lvl" data-src="mic"></i></span></div><div class="meter call silent">${ic('nosound', 's14')}<span>Звонок</span><span>тишина 40 секунд</span></div></div>
+    <div class="infobar warn tall">${ic('warn')}<div>«Переговорка» не отдаёт звук. Пишу всё, что слышно в наушниках: музыка и уведомления тоже попадут в запись.</div></div>
+    <div class="p-acts"><button class="btn stop" data-act="stop">${ic('stop', 's14')}Стоп</button><button class="btn" data-act="pause">${ic('pause', 's14')}Пауза</button><button class="btn subtle full" data-act="drop">Не сохранять эту встречу</button></div></div>${foot()}`,
+  ending: () => `<div class="p-head two"><div class="p-state"><span class="end-dot"></span><span class="big num">${recClock()}</span></div>
+    ${recWho(byId('m01'))}${endingHtml()}
+    <div class="p-acts"><button class="btn stop" data-act="stop">${ic('stop', 's14')}Стоп</button><button class="btn js-pause" data-act="pause">${ic('pause', 's14')}Пауза</button><button class="btn subtle full" data-act="drop">Не сохранять эту встречу</button></div></div>${recent()}${foot()}`,
+  two: () => `${recBlock(byId('m01'), recClock())}<div style="display:grid;gap:10px">${meters()}</div><div class="p-acts"><button class="btn stop" data-act="stop">${ic('stop', 's14')}Стоп</button><button class="btn" data-act="drop">Не сохранять</button></div></div>
+    <div class="p-head two"><div class="row-flex"><span class="rec-dot"></span><b class="t-large num" style="font-weight:600">3:05</b><span class="c2 row-flex" style="gap:6px;margin-left:auto">${appIco('dove')}Голубь</span></div><div>Без темы</div><div style="display:grid;gap:10px">${meters()}</div><div class="p-acts"><button class="btn stop" data-act="stop2">${ic('stop', 's14')}Стоп</button><button class="btn" data-act="drop">Не сохранять</button></div></div>${foot()}`,
+  work: () => { const m = byId('m02'); return `<div class="p-head"><div class="p-state">${RING}Расшифровываю</div><div><div class="t-strong clamp2">${esc(topicOf(m))}</div><div class="row-flex c2" style="justify-content:space-between;margin-top:6px"><span>ещё около 2 минут</span><span class="num js-pct" data-id="m02">${Math.round(m.work.pct)} %</span></div><div class="progress" style="margin-top:6px"><i class="js-bar" data-id="m02" style="width:${m.work.pct}%"></i></div></div>
+    <p class="c2">Новый созвон запишется как обычно, обработка подождёт.</p></div>${recent(['m02'])}${foot()}`; },
+  help: () => { const m = byId('m04'); return `<div class="p-head"><div class="p-state">${recoIcon('help', 20)}${m.err ? m.err.title : 'Всё в порядке'}</div><div><div class="t-strong clamp2">${esc(topicOf(m))}</div><p class="c2" style="margin-top:4px">${m.err ? m.err.text : ''}</p></div>
+    <div class="p-acts"><button class="btn accent full" data-act="helped">Сделать через Ollama</button><button class="btn full" data-act="helped-later">Повторить в 18:00</button></div></div>${recent(['m04'])}${foot()}`; },
+  toast: () => '',
+  update: () => PANEL.idle(),
+};
+Object.assign(Acts, {
+  'st': el => { now = el.dataset.arg; S.end = now === 'ending' ? 14 : null; openPanel = true; draw(); },
+  'tray': () => { openPanel = !openPanel; draw(); },
+  'go': el => { location.href = page('a.html', { view: 'meeting' }); },
+  'pause': el => { const on = el.dataset.on !== '1'; el.dataset.on = on ? '1' : ''; el.innerHTML = on ? `${ic('play', 's14')}Продолжить` : `${ic('pause', 's14')}Пауза`; $$('.js-lvl').forEach(e => { e.dataset.was ??= e.dataset.src; e.dataset.src = on ? 'none' : e.dataset.was; }); },
+  'pause-menu': el => menu(el, [{ text: '15:45', hint: '30 минут', act: 'until', arg: '15:45' }, { text: '16:15', hint: '1 час', act: 'until', arg: '16:15' }, { text: 'До конца дня', act: 'until', arg: 'завтра' }]),
+  'until': el => { until = el.dataset.arg; now = 'quiet'; closeFly(); draw(); },
+  'stop': () => { now = 'work'; S.end = null; draw(); toast('Запись закрыта, началась расшифровка'); },
+  'stop2': () => { now = 'rec'; draw(); toast('Второй созвон закрыт и ждёт расшифровки'); },
+  'drop': el => { const box = el.closest('.p-acts'); box.innerHTML = `<p class="full">Удалить запись без возможности вернуть?</p><button class="btn stop" data-act="drop-go">Удалить</button><button class="btn" data-act="st" data-arg="${now}">Писать дальше</button>`; },
+  'drop-go': () => { now = 'idle'; draw(); toast('Встреча не сохранена'); },
+  'helped': () => { now = 'work'; draw(); toast('Итоги готовит Ollama'); },
+  'helped-later': () => { now = 'idle'; draw(); toast('Повторю сегодня в 18:00'); },
+  'context': () => {},
+});
+document.addEventListener('contextmenu', ev => { const t = ev.target.closest('.tray'); if (!t) return; ev.preventDefault(); menu(t, [{ text: base() === 'rec' ? 'Остановить запись' : 'Записать сейчас', act: base() === 'rec' ? 'stop' : 'st', arg: 'rec' }, { text: 'Не записывать до…', act: 'until', arg: '16:15' }, '-', { text: 'Все записи', act: 'go' }, { text: 'Настройки', act: 'go-set' }, '-', { text: 'Выйти', act: 'fly-close' }]); });
+Acts['go-set'] = () => { location.href = page('settings.html'); };
+
+const View = {
+  render: () => `<div class="desk"><div class="notes">
+      <section class="sheet"><h2 class="t-strong">Четыре вида значка</h2><div class="icons">${Object.entries(STATES).map(([k, s]) => `<button data-act="st" data-arg="${k}" class="${now === k ? 'on' : ''}"><span class="chip l">${recoIcon(s.icon, 16, '#1b1b1b')}${recoIcon(s.icon, 24, '#1b1b1b')}</span><span class="chip d">${recoIcon(s.icon, 16, '#fff')}${recoIcon(s.icon, 24, '#fff')}</span><span><b class="t-strong">${s.name}</b><br><span class="c2">${s.hint}</span></span></button>`).join('')}</div></section>
+      <section class="sheet"><h2 class="t-strong">Другие случаи</h2><div class="seg">${Object.entries(EXTRA).map(([k, [, t]]) => `<button class="btn ${now === k ? 'accent' : ''}" data-act="st" data-arg="${k}">${t}</button>`).join('')}</div></section></div>
+    <div class="panel-zone">${now === 'toast' ? `<div class="toast-os" role="status"><div class="row-flex c2 t-caption">${recoIcon('idle', 14)}Reco<span style="margin-left:auto">${ic('x', 's12')}</span></div><div class="t-strong">Итоги готовы</div><div>${esc(topicOf(byId('m03')))}</div><div class="p-acts" style="margin-top:4px"><button class="btn accent" data-act="go">Открыть</button><button class="btn" data-act="copy" data-id="m03">Копировать итоги</button></div></div>` : openPanel ? `<section class="panel" aria-label="Панель Reco">${PANEL[now]()}</section>` : ''}</div>
+    <footer class="taskbar"><button class="tray ${openPanel && now !== 'toast' ? 'on' : ''}" data-act="tray" title="${tip()}" aria-label="${tip()}">${recoIcon(base(), 16)}</button><span class="tray">${ic('volume')}</span><span class="clock num">15:15<br>23.12.2026</span></footer></div>`,
+};
+draw();
+</script>
+</body>
+</html>

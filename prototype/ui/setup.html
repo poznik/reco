@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: первая настройка</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  .wiz { flex: 1; min-height: 0; display: grid; grid-template-columns: 252px minmax(0, 1fr); }
+  .steps { padding: 20px 12px; display: grid; gap: 4px; align-content: start; }
+  .step { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 12px; border: 0; background: none; border-radius: 4px; text-align: left; color: var(--text-2); }
+  .step .n { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--ctl-strong); display: grid; place-items: center; font: 12px/1 var(--font-small); flex: none; }
+  .step.on { background: var(--selected); color: var(--text); font-weight: 600; } .step.on .n { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .step.done .n { border-color: var(--success); color: var(--success); }
+  .pagez { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--layer); border: 1px solid var(--card-stroke); border-width: 1px 0 0 1px; border-radius: 8px 0 0 0; overflow: hidden; }
+  .scroll { flex: 1; min-height: 0; overflow: auto; padding: 28px 36px; } .inner { max-width: 640px; display: grid; gap: 16px; }
+  .inner > p { max-width: 62ch; color: var(--text-2); text-wrap: pretty; }
+  .foot { flex: none; display: flex; gap: 8px; align-items: center; padding: 16px 36px; border-top: 1px solid var(--divider); } .foot .btn { min-width: 96px; }
+  .opts { display: grid; gap: 4px; }
+  .choice { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; gap: 14px; align-items: center; min-height: 60px; padding: 10px 16px; }
+  .choice:hover { background: var(--ctl-hover); } .choice.noico { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .choice.on { border-color: var(--accent); }
+  .facts { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+  @media (max-width: 760px) {
+    .wiz { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .steps { display: flex; padding: 4px 16px 12px; gap: 8px; } .step { flex: none; padding: 0; min-height: 28px; background: none !important; } .step:not(.on) span:last-child { display: none; }
+    .pagez { border-left: 0; border-radius: 0; } .scroll { padding: 20px 16px; } .foot { padding: 12px 16px; flex-wrap: wrap; } .foot .btn { min-width: 0; }
+    .choice { padding: 10px 12px; gap: 12px; } .choice .end { grid-column: 3 / -1; justify-self: start; } .choice.noico .end { grid-column: 2 / -1; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="window"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+const NAMES = ['Программы', 'Модель расшифровки', 'Итоги', 'Календари'];
+const W = { step: Math.min(5, Math.max(1, +P.get('step') || 1)), empty: P.get('case') === 'empty', apps: new Set(['room', 'roll', 'dove']), model: 'giga3', load: null, sum: 'claude', check: {}, cals: new Set(['work']), cal: P.get('case') === 'empty' ? 'off' : 'on' };
+const SUMS = [
+  ['claude', 'Claude по подписке', 'Через установленный Claude Code, вход уже выполнен'], ['codex', 'ChatGPT по подписке', 'Нужна программа Codex, на этом ПК её нет'],
+  ['key', 'По ключу', 'Anthropic, OpenAI, DeepSeek или совместимый сервис'], ['ollama', 'На этом ПК', 'Ollama: текст встречи никуда не уходит'], ['none', 'Без итогов', 'Только расшифровка, итоги можно включить позже'],
+];
+const STEP = {
+  1: () => `<h1 class="t-title">Какие программы записывать</h1><p>Reco запишет каждый разговор в отмеченных программах, даже если встречи нет в календаре. ${W.empty ? '' : 'Список составлен по тому, что уже занимало микрофон на этом ПК.'}</p>
+    ${W.empty ? `<div class="card empty" style="min-height:220px">${ic('mic')}<h2 class="t-strong">Программ для созвонов не нашлось</h2><p>Windows пока не помнит, кто занимал микрофон. Выбери программу сам или начни созвон, и она появится здесь.</p><button class="btn" data-act="add-app">${ic('add', 's14')}Выбрать программу…</button></div>`
+    : `<div class="opts">${Object.entries(APPS).map(([k, a]) => `<label class="card choice"><input class="check" type="checkbox" data-w="apps" value="${k}" ${W.apps.has(k) ? 'checked' : ''}>${appIco(k, 'big')}<span><span>${a.name}</span><br><span class="t-caption c2">Микрофон: ${a.last}</span></span><span></span></label>`).join('')}</div><div><button class="btn" data-act="add-app">${ic('add', 's14')}Другая программа…</button></div>`}`,
+  2: () => `<h1 class="t-title">Чем расшифровывать</h1><p>Модель работает на этом ПК, звук никуда не отправляется. Скачивание идёт в фоне, настройку можно продолжать.</p>
+    <div class="opts">${MODELS.text.map(m => `<label class="card choice noico ${W.model === m.id ? 'on' : ''}"><input class="radio" type="radio" name="model" data-w="model" value="${m.id}" ${W.model === m.id ? 'checked' : ''}><span><span>${m.name}</span>${m.rec ? ' <span class="c3">рекомендую</span>' : ''}<br><span class="t-caption c2 facts"><span>${m.langs}</span>${m.ram === 'нет замера' ? '' : `<span>память ${m.ram}</span><span>час речи ${m.hour}</span>`}</span></span><span class="c2 end num">${m.size} МБ</span></label>`).join('')}</div>
+    ${W.load == null ? '' : `<div class="card" style="padding:14px 16px;display:grid;gap:8px"><div class="row-flex" style="justify-content:space-between"><span>${W.load < 100 ? 'Скачиваю модель' : 'Модель скачана и проверена'}</span><span class="c2 num js-load">${Math.round(W.load)} %</span></div><div class="progress"><i class="js-loadbar" style="width:${W.load}%"></i></div></div>`}`,
+  3: () => `<h1 class="t-title">Кто готовит итоги</h1><p>Итоги делает языковая модель по готовой расшифровке. Ей передаются текст, тема, участники и время встречи.</p>
+    <div class="opts">${SUMS.map(([k, n, d]) => `<label class="card choice noico ${W.sum === k ? 'on' : ''}"><input class="radio" type="radio" name="sum" data-w="sum" value="${k}" ${W.sum === k ? 'checked' : ''}><span><span>${n}</span><br><span class="t-caption c2">${d}</span></span>${W.sum === k && k !== 'none' && k !== 'key' ? `<button class="btn small end" data-act="check-sum">Проверить</button>` : '<span></span>'}</label>`).join('')}</div>
+    ${W.sum === 'key' ? `<div style="display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><label style="display:grid;gap:4px"><span>Сервис</span><select class="select"><option>DeepSeek</option><option>Anthropic</option><option>OpenAI</option><option>Другой, совместимый с OpenAI</option></select></label><label style="display:grid;gap:4px"><span>Ключ</span><input class="field" type="password" placeholder="Вставь ключ" autocomplete="off"></label><div><button class="btn" data-act="check-sum">Проверить</button></div></div>` : ''}
+    ${bar(W.check[W.sum])}`,
+  4: () => `<h1 class="t-title">Откуда брать тему и участников</h1><p>Календарь подсказывает только название встречи и людей. На запуск записи он не влияет.</p>
+    ${W.cal === 'off' ? `<div class="infobar warn">${ic('warn')}<div><b class="t-strong">WinCal не запущен.</b> Запиши созвоны и без него: темы подставятся, когда он появится.</div><div class="acts"><button class="btn small" data-act="cal-on">Проверить снова</button></div></div>`
+    : `<div class="infobar ok">${ic('ok')}<div>WinCal подключён, видно три календаря.</div></div><div class="opts">${[['work', 'Рабочий', '14 событий на этой неделе'], ['home', 'Домашний', '3 события'], ['bday', 'Дни рождения', 'только события на весь день']].map(([k, n, d]) => `<label class="card choice noico"><input class="check" type="checkbox" data-w="cals" value="${k}" ${W.cals.has(k) ? 'checked' : ''}><span>${n}<br><span class="t-caption c2">${d}</span></span><span></span></label>`).join('')}</div>`}`,
+  5: () => `<div class="empty" style="min-height:360px">${recoIcon('idle', 48)}<h1 class="t-title">Reco готов</h1><p>Он ждёт созвон в трее рядом с часами. Во время записи значок станет красным, а после встречи придут итоги.</p>${W.load != null && W.load < 100 ? `<p>Модель ещё скачивается: <span class="num js-load">${Math.round(W.load)} %</span>. Записывать уже можно.</p>` : ''}<div class="row-flex wrap" style="justify-content:center"><a class="btn accent" href="${page('a.html', { case: 'empty' })}">Открыть записи</a><a class="btn" href="${page('tray.html', { case: 'idle' })}">Показать панель в трее</a></div></div>`,
+};
+const bar = c => !c ? '' : c === 'wait' ? `<div class="infobar">${RING}<div>Отправляю короткий запрос…</div></div>` : c === 'ok' ? `<div class="infobar ok">${ic('ok')}<div>Ответ получен за 2 секунды, итоги будут работать.</div></div>` : `<div class="infobar err">${ic('error')}<div><b class="t-strong">Codex не найден.</b> Установи его и войди в свой аккаунт, потом проверь ещё раз.</div><div class="acts"><button class="btn small" data-act="check-sum">Проверить снова</button></div></div>`;
+const canNext = () => W.step !== 1 || (!W.empty && W.apps.size);
+Object.assign(Acts, {
+  'next': () => { if (W.step === 2 && W.load == null) startLoad(); W.step++; draw(); }, 'prev': () => { W.step--; draw(); }, 'go': el => { W.step = +el.dataset.arg; draw(); },
+  'add-app': () => { W.empty = false; draw(); toast('Откроется список установленных программ'); },
+  'check-sum': (el, ev) => { ev?.preventDefault(); const k = W.sum; W.check[k] = 'wait'; draw(); setTimeout(() => { W.check[k] = k === 'codex' ? 'err' : 'ok'; draw(); }, 1100); },
+  'cal-on': () => { W.cal = 'on'; draw(); },
+});
+let timer; function startLoad() { W.load = 0; clearInterval(timer); timer = setInterval(() => { W.load = Math.min(100, W.load + 1.5); $$('.js-load').forEach(e => { e.textContent = Math.round(W.load) + ' %'; }); $$('.js-loadbar').forEach(e => { e.style.width = W.load + '%'; }); if (W.load >= 100) { clearInterval(timer); draw(); } }, 200); }
+document.addEventListener('change', ev => { const k = ev.target.dataset.w; if (!k) return; W[k] instanceof Set ? (ev.target.checked ? W[k].add(ev.target.value) : W[k].delete(ev.target.value)) : W[k] = ev.target.value; draw(); });
+if (W.step > 2) { startLoad(); W.load = 38; }
+const View = { render: () => `<header class="titlebar" style="grid-template-columns:1fr auto auto"><div class="tb-left">${recoIcon('idle', 16)}<span class="tb-name" style="display:block">Reco: первая настройка</span></div><span></span><div class="tb-right">${caps()}</div></header>
+  <main class="wiz"><nav class="steps" aria-label="Шаги">${NAMES.map((n, i) => `<button class="step ${W.step === i + 1 ? 'on' : W.step > i + 1 ? 'done' : ''}" ${W.step > i + 1 ? `data-act="go" data-arg="${i + 1}"` : ''} ${W.step === i + 1 ? 'aria-current="step"' : ''}><span class="n">${W.step > i + 1 ? ic('check', 's12') : i + 1}</span><span>${n}</span></button>`).join('')}</nav>
+  <section class="pagez"><div class="scroll" data-scroll="w${W.step}"><div class="inner">${STEP[W.step]()}</div></div>${W.step > 4 ? '' : `<footer class="foot">${W.step > 1 ? '<button class="btn" data-act="prev">Назад</button>' : ''}<span class="c3 num">Шаг ${W.step} из 4</span><span class="grow"></span>${W.step > 2 ? '<button class="btn subtle" data-act="next">Пропустить</button>' : ''}<button class="btn accent" data-act="next" ${canNext() ? '' : 'disabled'}>${W.step === 4 ? 'Готово' : W.step === 2 && W.load == null ? 'Скачать и продолжить' : 'Далее'}</button></footer>`}</section></main>` };
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.9"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+reco-core = { path = "crates/reco-core" }
+reco-win = { path = "crates/reco-win" }
+reco-engine = { path = "crates/reco-engine" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2

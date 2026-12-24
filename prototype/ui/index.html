@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: макеты интерфейса</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  html, body { height: auto; } body { overflow: auto; -webkit-user-select: auto; user-select: auto; }
+  .wrapz { max-width: 1440px; margin: 0 auto; padding: 0 32px 64px; }
+  .top { position: sticky; top: 0; z-index: 10; background: var(--mica); border-bottom: 1px solid var(--divider); }
+  .top > div { max-width: 1440px; margin: 0 auto; padding: 8px 32px; display: flex; align-items: center; gap: 8px 24px; flex-wrap: wrap; }
+  .top h1 { font: 600 16px/24px var(--font-display); display: flex; gap: 10px; align-items: center; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; background: var(--subtle-hover); }
+  .seg button { min-height: 28px; padding: 2px 12px 3px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--text-2); }
+  .seg button:hover { color: var(--text); } .seg button.on { background: var(--card-solid); border-color: var(--card-stroke); border-bottom-color: var(--ctl-stroke-b); color: var(--text); }
+
+  .dirs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; padding-top: 24px; }
+  .dir { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--card-stroke); border-radius: 8px; background: var(--card); text-align: left; }
+  .dir:hover { background: var(--card-solid); } .dir.on { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .thumb { position: relative; width: 100%; aspect-ratio: 1280 / 800; overflow: hidden; border-radius: 6px; border: 1px solid var(--divider); background: var(--layer); }
+  .thumb iframe { position: absolute; left: 0; top: 0; width: 1280px; height: 800px; border: 0; transform-origin: 0 0; pointer-events: none; }
+  .dir h2 { font: 600 16px/22px var(--font-display); } .dir p { color: var(--text-2); text-wrap: pretty; }
+  .tag { padding: 1px 8px 2px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font: 12px/16px var(--font-small); margin-left: 6px; vertical-align: 2px; white-space: nowrap; }
+
+  .casebar { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 24px 0 12px; } .casebar .end { margin-left: auto; }
+  .stage-box { position: relative; margin: 0 auto; }
+  .stage-win { position: absolute; left: 0; top: 0; transform-origin: 0 0; border-radius: 8px; overflow: hidden; border: 1px solid var(--ctl-stroke-b); box-shadow: 0 16px 40px #00000026; background: var(--mica); }
+  .stage-win iframe { display: block; width: 100%; height: 100%; border: 0; }
+
+  .cmp { margin-top: 48px; display: grid; gap: 12px; } .cmp .scroller { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; min-width: 720px; } th, td { padding: 10px 16px 11px 0; text-align: left; vertical-align: top; border-top: 1px solid var(--divider); width: 24%; text-wrap: pretty; } thead th { border-top: 0; font-weight: 600; } tbody th { font-weight: 400; color: var(--text-2); width: 28%; }
+  .cmp > p { max-width: 74ch; line-height: 21px; text-wrap: pretty; }
+  .warnfont { margin-top: 16px; }
+  @media (max-width: 859px) { .wrapz, .top > div { padding-left: 16px; padding-right: 16px; } .dirs { gap: 8px; } .dir { padding: 8px; } .dir p { display: none; } .dir h2 { font-size: 14px; line-height: 18px; } .tag { margin: 4px 0 0; display: table; } .casebar .end { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header class="top"><div>
+  <h1><span id="logo"></span>Макеты Reco</h1>
+  <nav class="seg" id="screens" aria-label="Экран"></nav>
+  <div class="seg" id="themes" aria-label="Тема"></div>
+  <div class="seg" id="widths" aria-label="Ширина окна"></div>
+</div></header>
+<main class="wrapz">
+  <div class="infobar warn warnfont" id="nofont" hidden><i class="ic" aria-hidden="true">!</i><div>На этом компьютере нет шрифта Segoe Fluent Icons, вместо значков будут пустые квадраты. Открой макеты на Windows 11.</div></div>
+  <div class="infobar warn warnfont" id="noframes" hidden><i class="ic" aria-hidden="true">!</i><div><b class="t-strong">Этот просмотрщик не показывает вложенные окна.</b> Открой файл index.html в Edge или Chrome, двойным щелчком из Проводника.</div></div>
+  <section class="dirs" id="dirs" aria-label="Три направления"></section>
+  <div class="casebar"><div class="seg" id="cases" aria-label="Ситуация"></div><a class="link end" id="alone" target="_blank" rel="noopener">Открыть на всю вкладку</a></div>
+  <div class="stage-box" id="box"><div class="stage-win" id="win"><iframe id="stage" title="Макет окна"></iframe></div></div>
+  <section class="cmp" id="cmp">
+    <h2 class="t-subtitle">Чем отличаются</h2>
+    <div class="scroller"><table>
+      <thead><tr><th></th><th>А. Список и встреча рядом</th><th>Б. Лента с итогами</th><th>В. Неделя</th></tr></thead>
+      <tbody>
+        <tr><th>Встреч видно сразу в окне 1280×800</th><td>7</td><td>3, зато сразу с решениями</td><td>15 за семь дней, длинные темы обрезаны</td></tr>
+        <tr><th>Перейти к соседней встрече</th><td>1 клик или стрелка</td><td>2 клика: назад и открыть</td><td>3 клика: назад, встреча, «Открыть»</td></tr>
+        <tr><th>Найти фразу и услышать её</th><td>Отрывок в списке, место в расшифровке рядом</td><td>Отрывки в ленте, встреча на отдельной странице</td><td>Отрывки вместо недели, встреча на отдельной странице</td></tr>
+        <tr><th>Видно, что пишется и что сломалось</th><td>Строка встречи, список всегда на экране</td><td>Большая карточка записи, раздел «Нужна помощь»</td><td>Колонка слева, внутри встречи её нет</td></tr>
+        <tr><th>Чтение разговора</th><td>Сплошной текст, внизу дорожки по людям</td><td>Переписка, свои реплики справа</td><td>Дорожки по людям и таблица реплик</td></tr>
+        <tr><th>Окно уже 860 точек</th><td>Список, потом встреча</td><td>Те же карточки в один столбец</td><td>Один день вместо недели</td></tr>
+        <tr><th>Сложность в WinUI 3</th><td>Стандартные список и панель, дорожки рисовать самим</td><td>Стандартные, лента с карточками разной высоты</td><td>Сетку недели и дорожки рисовать самим</td></tr>
+      </tbody></table></div>
+    <p><b class="t-strong">Выбрано А с дорожками по людям из В, 23 декабря 2026.</b> В нём короче всего путь «нашёл, прочитал, поправил»: список не пропадает, найденное место сразу видно в расшифровке. Нажатие на отрезок дорожки ведёт к этому месту в звуке и в тексте. Б и В оставлены для сравнения.</p>
+  </section>
+</main>
+<script src="assets/data.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const SCREENS = { list: 'Записи', meeting: 'Встреча', tray: 'Трей', widget: 'Виджет', settings: 'Настройки', setup: 'Первая настройка' };
+const DIRS = {
+  a: ['А. Список и встреча рядом', 'Как почта: слева все записи, справа итоги и расшифровка выбранной. Внизу дорожки по людям: кто и когда говорил.'],
+  b: ['Б. Лента с итогами', 'Главное видно без открытия: о чём говорили и что решили. Встреча занимает всё окно, разговор похож на переписку.'],
+  c: ['В. Неделя', 'Встречи стоят на своём времени, как в календаре. Внутри видно по дорожкам, кто и когда говорил.'],
+};
+const CASES = {
+  list: [['', 'Обычный день'], ['search', 'Поиск'], ['nothing', 'Ничего не нашлось'], ['select', 'Выделено несколько'], ['empty', 'Записей ещё нет'], ['update', 'Есть новая версия'], ['person', 'Реплики одного человека']],
+  meeting: [['', 'Готовая'], ['voices', 'Голоса узнаны'], ['rec', 'Пишется'], ['ending', 'Созвон закончился'], ['work', 'Расшифровывается'], ['err', 'Итоги не готовы'], ['silent', 'Звонок без звука'], ['untitled', 'Без темы'], ['noaudio', 'Звук удалён'], ['crowd', 'Девять человек'], ['nosplit', 'Голоса не разделены'], ['glued', 'Две встречи в одной записи'], ['torn', 'Одна встреча в двух записях']],
+  tray: [['rec', 'Пишет'], ['idle', 'Ждёт'], ['work', 'Обрабатывает'], ['help', 'Нужна помощь'], ['two', 'Два созвона'], ['silent', 'Звонок молчит'], ['ending', 'Созвон закончился'], ['quiet', 'Запись отложена'], ['toast', 'Итоги готовы'], ['update', 'Есть новая версия']],
+  widget: [['idle', 'Ждёт созвон'], ['start', 'Начинает запись'], ['rec', 'Имя из календаря'], ['untitled', 'Без имени'], ['edit', 'Правка имени'], ['nocal', 'Календарь не ответил'], ['paused', 'Пауза'], ['silent', 'Звонок молчит'], ['two', 'Два созвона'], ['ending', 'Созвон закончился'], ['tight', 'Мало места']],
+  settings: [['', 'Всё работает'], ['err', 'С ошибками'], ['upd-none', 'Обновлений нет'], ['upd-ready', 'Есть новая версия'], ['upd-load', 'Скачивается'], ['upd-wait', 'Ждёт конца записи'], ['upd-fail', 'Не обновился'], ['voices', 'Голоса']],
+  setup: [['', 'Обычная'], ['empty', 'Программ нет, календарь выключен']],
+};
+const SIZES = { wide: ['Обычное', 1280, 800], mid: ['Среднее', 1000, 720], slim: ['Узкое', 560, 760] };
+const h = new URLSearchParams(location.hash.slice(1));
+const V = { s: SCREENS[h.get('s')] ? h.get('s') : 'list', d: DIRS[h.get('d')] ? h.get('d') : 'a', c: h.get('c') || '', w: SIZES[h.get('w')] ? h.get('w') : 'wide', t: h.get('t') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') };
+const dual = () => V.s === 'list' || V.s === 'meeting';
+const url = d => { const p = new URLSearchParams({ theme: V.t }); if (V.c) p.set('case', V.c); if (V.s === 'meeting') p.set('view', 'meeting'); if (V.s === 'settings' && V.c) p.set('s', { err: 'text', voices: 'voices' }[V.c] || 'upd'); return (dual() ? d : V.s) + '.html?' + p; };
+const seg = (el, items, on, fn) => { el.innerHTML = items.map(([k, t]) => `<button data-k="${k}" class="${k === on ? 'on' : ''}" aria-pressed="${k === on}">${t}</button>`).join(''); el.onclick = e => { const b = e.target.closest('button'); if (b) fn(b.dataset.k); }; };
+
+$('#dirs').innerHTML = Object.entries(DIRS).map(([k, [n, d]]) => `<button class="dir" data-d="${k}"><span class="thumb"><iframe tabindex="-1" loading="lazy" title="${n}" data-f="${k}"></iframe></span><h2>${n}${k === 'a' ? '<span class="tag">выбрано</span>' : ''}</h2><p>${d}</p></button>`).join('');
+$('#dirs').onclick = e => { const b = e.target.closest('.dir'); if (b) { V.d = b.dataset.d; paint(); $('#cases').scrollIntoView({ block: 'nearest' }); } };
+const put = (f, u) => { if (f.dataset.u !== u) { f.dataset.u = u; f.src = u; } };
+
+function paint(themeOnly) {
+  document.documentElement.dataset.theme = V.t;
+  history.replaceState(null, '', '#' + new URLSearchParams(V));
+  seg($('#screens'), Object.entries(SCREENS), V.s, k => { V.s = k; V.c = CASES[k][0][0]; paint(); });
+  seg($('#themes'), [['light', 'Светлая'], ['dark', 'Тёмная']], V.t, k => { V.t = k; paint(true); });
+  seg($('#widths'), Object.entries(SIZES).map(([k, [n, w]]) => [k, `${n} ${w}`]), V.w, k => { V.w = k; paint(); });
+  seg($('#cases'), CASES[V.s], CASES[V.s].some(c => c[0] === V.c) ? V.c : (V.c = CASES[V.s][0][0]), k => { V.c = k; paint(); });
+  $('#dirs').hidden = $('#cmp').hidden = !dual();
+  document.querySelectorAll('.dir').forEach(b => { b.classList.toggle('on', b.dataset.d === V.d); b.setAttribute('aria-pressed', b.dataset.d === V.d); });
+  /* Тема меняется сообщением, чтобы не сбрасывать то, что уже нажато в макете */
+  const frames = [...document.querySelectorAll('.thumb iframe'), $('#stage')];
+  if (themeOnly) frames.forEach(f => { if (f.dataset.u) { f.contentWindow.postMessage({ theme: V.t }, '*'); f.dataset.u = f.dataset.u.replace(/theme=\w+/, 'theme=' + V.t); } });
+  else { if (dual()) document.querySelectorAll('.thumb iframe').forEach(f => put(f, url(f.dataset.f))); put($('#stage'), url(V.d)); }
+  $('#alone').href = url(V.d); fit();
+}
+function fit() {
+  document.querySelectorAll('.thumb').forEach(t => { t.firstChild.style.transform = `scale(${t.clientWidth / 1280})`; });
+  const [, w, hh] = SIZES[V.w], room = $('main').clientWidth - parseFloat(getComputedStyle($('main')).paddingLeft) * 2, k = Math.min(1, room / w);
+  Object.assign($('#win').style, { width: w + 'px', height: hh + 'px', transform: `scale(${k})` }); Object.assign($('#box').style, { width: w * k + 'px', height: hh * k + 'px' });
+}
+addEventListener('resize', fit);
+addEventListener('keydown', e => { if (dual() && !e.ctrlKey && !e.altKey && { 1: 'a', 2: 'b', 3: 'c' }[e.key] && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { V.d = { 1: 'a', 2: 'b', 3: 'c' }[e.key]; paint(); } });
+$('#noframes').hidden = /^(file|https?):$/.test(location.protocol);
+$('#nofont').hidden = document.fonts.check('16px "Segoe Fluent Icons"');
+$('#logo').innerHTML = '<svg width="20" height="20" viewBox="0 0 16 16" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 6.5V9.5M6.33 3.5V12.5M9.66 5.5V10.5M13 7V9"/></g></svg>';
+paint();
+</script>
+</body>
+</html>

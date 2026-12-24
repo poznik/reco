@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: направление В, неделя и дорожки по людям</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr); }
+  .main.at-meeting { grid-template-columns: minmax(0, 1fr); }
+  .left { min-height: 0; overflow: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 20px; }
+  .left h2 { font: 600 14px/20px var(--font); margin-bottom: 6px; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+  .cal span { color: var(--text-3); font: 12px/20px var(--font-small); }
+  .cal button { position: relative; height: 32px; border: 0; border-radius: 4px; background: none; padding: 0 0 5px; font: 12px/16px var(--font-small); }
+  .cal button:hover { background: var(--subtle-hover); }
+  .cal button.in { background: var(--selected); } .cal button.today { background: var(--accent); color: var(--on-accent); }
+  .cal button.out { color: var(--text-3); }
+  .cal i { position: absolute; left: 50%; bottom: 5px; height: 3px; border-radius: 2px; background: var(--accent); transform: translateX(-50%); }
+  .cal .today i { background: var(--on-accent); }
+  .now-item { display: grid; gap: 3px; width: 100%; padding: 8px 12px; border: 0; border-radius: 4px; background: none; text-align: left; margin: 0 -12px; width: calc(100% + 24px); }
+  .now-item:hover { background: var(--subtle-hover); }
+  .now-item .st { font: 12px/16px var(--font-small); }
+  .left label.opt { padding: 5px 0; align-items: center; }
+  .left .app-ico { width: 16px; height: 16px; border-radius: 4px; } .left .app-ico .ic { font-size: 9px; }
+
+  .content { min-width: 0; min-height: 0; background: var(--layer); border: 1px solid var(--card-stroke); border-width: 1px 0 0 1px; border-radius: 8px 0 0 0; display: flex; flex-direction: column; overflow: hidden; }
+  .wk-head { flex: none; display: flex; align-items: center; gap: 4px; padding: 12px 16px 10px 20px; min-height: 56px; }
+  .wk-head h1 { margin-right: 12px; }
+  .days { flex: none; display: grid; border-bottom: 1px solid var(--divider); padding-left: 52px; scrollbar-gutter: stable; overflow: hidden; }
+  .days > div { padding: 4px 8px 8px; border-left: 1px solid transparent; min-width: 0; }
+  .days b { font: 600 20px/28px var(--font-display); display: block; } .days .today b { color: var(--accent-text); }
+  .grid-wrap { flex: 1; min-height: 0; overflow: auto; }
+  .grid { position: relative; display: grid; padding-left: 52px; }
+  .grid .hour { position: absolute; left: 0; right: 0; border-top: 1px solid var(--divider); }
+  .grid .hour span { position: absolute; left: 10px; top: -8px; padding-right: 6px; background: var(--layer); color: var(--text-3); font: 12px/16px var(--font-small); }
+  .col-day { position: relative; border-left: 1px solid var(--divider); }
+  .col-day.off { background: var(--subtle-hover); }
+  .now-line { position: absolute; left: 0; right: 0; height: 2px; background: var(--rec); pointer-events: none; } .now-line::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--rec); }
+
+  .ev { position: absolute; z-index: 1; left: 3px; right: 8px; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden; padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); border-radius: 4px; background: color-mix(in srgb, var(--c) 16%, var(--layer-solid)); text-align: left; font: 12px/16px var(--font-small); }
+  .ev:hover { background: color-mix(in srgb, var(--c) 26%, var(--layer-solid)); z-index: 4; }
+  .ev b { font-weight: 600; display: block; overflow: hidden; }
+  .ev.tiny { padding: 1px 8px; } .ev.tiny b { white-space: nowrap; text-overflow: ellipsis; }
+  .ev .st { min-width: 0; }
+  .ev.sel { outline: 2px solid var(--accent); }
+  .ev.bad { border: 1px dashed var(--critical); background: var(--critical-bg); } .ev.rec { --c: var(--rec) !important; }
+  .ev .st { font: 12px/16px var(--font-small); white-space: nowrap; } .ev .st .ring { width: 12px; height: 12px; }
+
+  .res { flex: 1; min-height: 0; overflow: auto; padding: 0 20px 24px; }
+  .res-row { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 16px; padding: 12px 0; border-top: 1px solid var(--divider); }
+  .res-row .open { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; } .res-row .open:hover { color: var(--accent-text); }
+  .hit { display: block; border: 0; background: none; text-align: left; padding: 3px 6px; margin: 2px -6px 0; border-radius: 4px; color: var(--text-2); } .hit:hover { background: var(--subtle-hover); color: var(--text); }
+
+  .meet { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .mhead { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 16px 20px 12px 24px; } .mhead > :not(:first-child):not(.acts) { grid-column: 1 / -1; }
+  .mhead h1 { text-wrap: balance; }
+  .mhead > .acts { display: flex; gap: 4px; align-items: start; }
+  .lanes { flex: none; margin: 0 24px; border-radius: 8px; padding: 10px 16px 6px; }
+  .lane-ctl { display: flex; align-items: center; gap: 4px; margin: 0 24px; padding: 8px 0 10px; }
+  .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 7fr) minmax(280px, 5fr); border-top: 1px solid var(--divider); }
+  .col { min-width: 0; min-height: 0; overflow: auto; padding: 14px 24px 32px; } .col + .col { border-left: 1px solid var(--divider); }
+  .col-head { display: flex; justify-content: space-between; align-items: center; min-height: 28px; margin-bottom: 6px; } .col-head h2 { font: 600 14px/20px var(--font); color: var(--text-2); }
+  .pivot { display: none; }
+  .line { display: grid; grid-template-columns: 44px 132px minmax(0, 1fr); gap: 0 12px; padding: 5px 8px 6px; margin: 0 -8px; border-radius: 4px; cursor: pointer; }
+  .line:hover { background: var(--subtle-hover); } .line.now { background: var(--accent-soft); } .line.flash { background: var(--mark); }
+  .line .at { align-self: start; border: 0; background: none; padding: 0; text-align: left; color: var(--text-3); font: 12px/20px var(--font-small); }
+  .line p { text-wrap: pretty; } .line .who { align-self: start; }
+
+  .strip { display: none; }
+  .only-narrow { display: none; }
+  @media (max-width: 1040px) { .line { grid-template-columns: 44px minmax(0, 1fr); } .line p { grid-column: 2; } .main { grid-template-columns: 232px minmax(0, 1fr); } }
+  @media (max-width: 859px) {
+    .main { grid-template-columns: minmax(0, 1fr); } .left { display: none; }
+    .content { border-left: 0; border-radius: 0; }
+    .wk-head { padding: 8px 12px 4px 16px; } .wk-head .wide-ctl { display: none; }
+    .days { display: none; }
+    .strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; padding: 4px 12px 10px; border-bottom: 1px solid var(--divider); }
+    .strip button { border: 1px solid transparent; border-radius: 4px; background: none; padding: 4px 0 6px; text-align: center; font: 12px/16px var(--font-small); color: var(--text-2); } .strip button:hover { background: var(--subtle-hover); }
+    .strip b { display: block; font: 600 16px/22px var(--font-display); color: var(--text); } .strip .on { background: var(--accent); color: var(--on-accent); } .strip .on b { color: inherit; }
+    .grid { grid-template-columns: minmax(0, 1fr) !important; } .col-day { display: none; } .col-day.shown { display: block; }
+    .only-narrow { display: flex; }
+    .res-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .mhead { padding: 10px 12px 10px 16px; } .mhead h1 { font-size: 18px; line-height: 24px; text-wrap: pretty; }
+    .lanes { margin: 0 12px; padding: 8px 10px 4px; grid-template-columns: 104px minmax(0, 1fr); } .lane-names .pc { display: none; } .lane-names > div { padding-right: 8px; font-size: 12px; }
+    .axis span:nth-child(even) { display: none; }
+    .lane-ctl { margin: 0 12px; } .lane-ctl .keep { display: none; }
+    .pivot { display: flex; padding: 0 4px; border-top: 1px solid var(--divider); } .cols { grid-template-columns: minmax(0, 1fr); }
+    .cols.sum .text, .cols.text .sum { display: none; } .col { padding: 8px 16px 24px; } .col + .col { border-left: 0; } .col-head h2 { visibility: hidden; }
+    .cols.sum .col-head { display: flex; } .cols.text .col-head { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="window"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+/* Правый столбец всегда последний день периода, поэтому свежие встречи не прячутся за «будущими» днями недели */
+S.end = TODAY; S.dayOn = TODAY; S.hidden = new Set();
+const H0 = 8, H1 = 20, PX = 60;
+Acts['shift'] = el => { S.end = addDays(S.end, +el.dataset.arg); if (S.end > TODAY) S.end = TODAY; S.dayOn = S.end; draw(); };
+Acts['to-day'] = el => { const d = el.dataset.arg; S.dayOn = d; if (d > S.end || d <= addDays(S.end, -7)) S.end = d > addDays(TODAY, -3) ? TODAY : addDays(d, 3); draw(); };
+Acts['app-tick'] = el => { S.hidden.has(el.dataset.arg) ? S.hidden.delete(el.dataset.arg) : S.hidden.add(el.dataset.arg); draw(); };
+Acts['peek'] = (el, ev) => {
+  const id = el.dataset.id, m = byId(id); if (ev.ctrlKey || ev.shiftKey) return pick(id, ev);
+  S.id = id; const ok = m.status === 'ok';
+  fly(el, `<div style="width:min(344px,calc(100vw - 50px));display:grid;gap:8px"><div class="t-strong" style="font-size:16px;line-height:22px">${esc(topicOf(m))}</div>${metaHtml(m)}<div class="c2">${m.people.length ? esc(m.people.join(', ')) : 'Участники неизвестны'}</div>
+    ${ok ? `<p style="line-height:21px">${esc(m.summary.about)}</p>` : m.status === 'err' ? `<div class="infobar err tall">${ic('error')}<div>${m.err.text}</div></div>` : `<div>${statusHtml(m, { long: true })}</div>`}
+    <div class="row-flex wrap" style="margin-top:4px"><button class="btn accent" data-act="open" data-id="${id}" autofocus>Открыть</button>${m.status === 'rec' ? '<button class="btn" data-act="rec-stop">Стоп</button>' : ok ? `<button class="btn" data-act="copy" data-id="${id}">Копировать итоги</button>` : m.status === 'err' ? `<button class="btn" data-act="${m.err.acts[0][1]}" data-id="${id}">${m.err.acts[0][0]}</button>` : ''}
+    <button class="btn subtle icon" data-act="pick-fly" data-id="${id}" title="Выделить" aria-label="Выделить">${ic('multi')}</button><button class="btn subtle icon" data-act="more" data-id="${id}" title="Ещё" aria-label="Ещё">${ic('more')}</button></div></div>`);
+};
+Acts['pick-fly'] = el => { closeFly(); pick(el.dataset.id); };
+const shown = () => find().filter(r => !S.hidden.has(r.m.app));
+
+function month() {
+  const [y, mo] = S.end.split('-').map(Number), first = `${y}-${String(mo).padStart(2, '0')}-01`, lead = (D(first).getDay() + 6) % 7, start = addDays(first, -lead);
+  const cells = Array.from({ length: 42 }, (_, i) => addDays(start, i)).filter((d, i) => i < 35 || +d.slice(5, 7) === mo);
+  const name = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'][mo - 1];
+  return `<section><h2>${name} ${y}</h2><div class="cal">${['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'].map(d => `<span>${d}</span>`).join('')}${cells.map(d => { const n = S.meetings.filter(m => m.date === d).length; return `<button data-act="to-day" data-arg="${d}" class="${d === TODAY ? 'today' : d > addDays(S.end, -7) && d <= S.end ? 'in' : ''} ${+d.slice(5, 7) !== mo ? 'out' : ''}" title="${dayMonth(d)}: ${n ? plural(n, 'встреча', 'встречи', 'встреч') : 'записей нет'}">${+d.slice(8)}${n ? `<i style="width:${Math.min(18, 3 + n * 3)}px"></i>` : ''}</button>`; }).join('')}</div></section>`;
+}
+const nowItem = m => `<button class="now-item" data-act="open" data-id="${m.id}"><span class="clamp2">${esc(topicOf(m))}</span>${statusHtml(m)}</button>`;
+function left() {
+  const busy = S.meetings.filter(isBusy), bad = S.meetings.filter(isBad);
+  return `<aside class="left">${month()}
+    ${bad.length ? `<section><h2>Нужна помощь</h2>${bad.map(nowItem).join('')}</section>` : ''}${busy.length ? `<section><h2>Сейчас в работе</h2>${busy.map(nowItem).join('')}</section>` : ''}
+    <section><h2>Программы</h2>${Object.keys(APPS).filter(k => S.meetings.some(m => m.app === k)).map(k => `<label class="opt"><input class="check" type="checkbox" data-act="app-tick" data-arg="${k}" ${S.hidden.has(k) ? '' : 'checked'}>${appIco(k)}<span>${APPS[k].name}</span></label>`).join('')}</section></aside>`;
+}
+
+function week() {
+  const days = Array.from({ length: 7 }, (_, i) => addDays(S.end, i - 6)), rows = shown(), off = d => [0, 6].includes(D(d).getDay()) && !rows.some(r => r.m.date === d);
+  const cols = days.map(d => off(d) ? '44px' : 'minmax(0, 1fr)').join(' '), a = days[0], b = days[6], n = S.sel.size;
+  const title = a.slice(0, 7) === b.slice(0, 7) ? `${+a.slice(8)}–${dayMonth(b)}` : `${dayMonth(a)} – ${dayMonth(b)}`;
+  const ev = m => { const top = (toMin(m.start) / 60 - H0) * PX, h = Math.max(20, m.min / 60 * PX - 2), room = Math.floor((h - 10) / 16);
+    return `<button class="ev ${h < 34 ? 'tiny' : ''} ${m.status === 'err' ? 'bad' : ''} ${m.status === 'rec' ? 'rec' : ''} ${S.sel.has(m.id) ? 'sel' : ''}" style="--c:${APPS[m.app].color};top:${top}px;height:${h}px" data-act="peek" data-id="${m.id}" title="${m.start}, ${dur(m.min)}. ${esc(topicOf(m))}"><b style="max-height:${Math.max(1, m.status === 'ok' ? room : room - 1) * 16}px">${esc(topicOf(m))}</b>${h >= 34 && m.status !== 'ok' ? (m.status === 'err' ? `<span class="st err">${ic('error', 's12')}Нужна помощь</span>` : m.status === 'work' ? `<span class="st" title="${STAGE[m.work.stage]}">${RING}<span class="num js-pct" data-id="${m.id}">${Math.round(m.work.pct)} %</span></span>` : statusHtml(m)) : ''}</button>`; };
+  const [nh, nm] = NOW.split(':').map(Number);
+  const inWeek = rows.filter(r => days.includes(r.m.date)).length;
+  return `<div class="wk-head">${n ? `<h1 class="t-subtitle">Выбрано: ${n}</h1><button class="btn" data-act="copy" data-arg="sel">${ic('copy')}Копировать итоги</button><button class="btn wide-ctl" data-act="export" data-arg="sel">Экспорт…</button><button class="btn wide-ctl" data-act="retry" data-arg="sel">Повторить этап…</button><button class="btn danger" data-act="del" data-arg="sel">Удалить</button><button class="btn subtle icon" data-act="sel-clear" title="Снять выделение" aria-label="Снять выделение">${ic('x', 's14')}</button>`
+    : `<h1 class="t-subtitle">${title}</h1><button class="btn subtle icon" data-act="shift" data-arg="-7" title="Раньше" aria-label="Раньше">${ic('left', 's14')}</button><button class="btn subtle icon" data-act="shift" data-arg="7" ${S.end >= TODAY ? 'disabled' : ''} title="Позже" aria-label="Позже">${ic('right', 's14')}</button><button class="btn wide-ctl" data-act="to-day" data-arg="${TODAY}">Сегодня</button><span class="c3 wide-ctl" style="margin-left:auto">${inWeek ? plural(inWeek, 'встреча', 'встречи', 'встреч') : 'За эти дни записей нет'}</span>${S.meetings.some(isBad) ? `<button class="btn only-narrow" style="margin-left:auto" data-act="only" data-arg="bad">${ic('warn', 's14')}Нужна помощь: ${S.meetings.filter(isBad).length}</button>` : ''}`}</div>
+    <div class="strip">${days.map(d => `<button class="${d === S.dayOn ? 'on' : ''}" data-act="to-day" data-arg="${d}">${['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][D(d).getDay()]}<b>${+d.slice(8)}</b>${rows.filter(r => r.m.date === d).length || '–'}</button>`).join('')}</div>
+    <div class="days" style="grid-template-columns:${cols}">${days.map(d => `<div class="${d === TODAY ? 'today' : ''}"><b>${+d.slice(8)}</b><span class="c2 t-caption">${off(d) ? { 6: 'сб', 0: 'вс' }[D(d).getDay()] : d === TODAY ? 'сегодня' : weekday(d)}</span></div>`).join('')}</div>
+    <div class="grid-wrap" data-scroll="wk"><div class="grid" style="grid-template-columns:${cols};height:${(H1 - H0) * PX + 12}px;margin-top:10px">${Array.from({ length: H1 - H0 }, (_, i) => `<div class="hour" style="top:${i * PX}px"><span class="num">${H0 + i}:00</span></div>`).join('')}
+      ${days.map(d => `<div class="col-day ${off(d) ? 'off' : ''} ${d === S.dayOn ? 'shown' : ''}">${rows.filter(r => r.m.date === d).map(r => ev(r.m)).join('')}${d === TODAY ? `<div class="now-line" style="top:${(nh + nm / 60 - H0) * PX}px"></div>` : ''}</div>`).join('')}</div></div>`;
+}
+
+function results() {
+  const rows = shown();
+  return `<div class="wk-head"><h1 class="t-subtitle">${S.st === 'bad' && !S.q ? 'Нужна помощь' : rows.length ? `Найдено: ${plural(rows.length, 'встреча', 'встречи', 'встреч')}` : 'Поиск'}</h1><button class="btn" data-act="reset">Вернуться к неделе</button></div>
+    <div class="res" data-scroll="res">${rows.length ? rows.map(({ m, hits, sum }) => `<div class="res-row"><span class="c2 num">${dayName(m.date)}<br>${dayMonth(m.date)}, ${m.start}</span><div style="min-width:0"><button class="open" data-act="open" data-id="${m.id}">${hl(topicOf(m), S.q)}</button><div class="c2">${m.people.map(p => hl(p, S.q)).join(', ')}</div>${m.status === 'ok' ? '' : `<div style="margin-top:4px">${statusHtml(m)}</div>`}
+      ${hits.map(h => `<button class="hit" data-act="open" data-id="${m.id}" data-goto="${h.i}"><span class="num c3">${clock(h.t)}</span>&ensp;${esc(spk(m, h.who))}: ${snippet(h.text, S.q, 80)}</button>`).join('')}${!hits.length && sum.length ? `<span class="hit">В итогах: ${snippet(sum[0], S.q, 80)}</span>` : ''}</div></div>`).join('') : nothingFound()}</div>`;
+}
+
+const lanes = m => `<div class="card lanes">${m.status === 'work' ? rawLanes(m, 52) : lanesHtml(m)}</div>`;
+function meeting() {
+  const m = cur(), live = m.status === 'rec';
+  return `<div class="meet"><header class="mhead"><div>${topicHtml(m)}</div><div class="acts">${live ? '' : `<button class="btn subtle icon" data-act="copy" title="Копировать итоги" aria-label="Копировать итоги">${ic('copy')}</button><button class="btn subtle icon" data-act="retry" title="Повторить этап с другой моделью" aria-label="Повторить этап">${ic('refresh')}</button><button class="btn subtle icon" data-act="more" title="Ещё" aria-label="Ещё">${ic('more')}</button>`}</div>${metaHtml(m)}${peopleHtml(m)}${swapHtml(m)}${errHtml(m)}</header>
+    ${live ? recBody(m) : `${lanes(m)}<div class="lane-ctl">${m.noaudio ? noAudioHtml(m) : `<button class="btn subtle icon" data-act="skip" data-arg="-10" title="На 10 секунд назад" aria-label="На 10 секунд назад">${ic('back10')}</button>${playBtn('accent')}<span class="num" style="margin-left:8px"><span class="js-pt">0:00</span> <span class="c3">из ${clock(m.min * 60)}</span></span>${rateBtn()}<span class="t-caption c3 keep" style="margin-left:auto">Звук хранится до ${audioTill(m)}</span>`}</div>
+    <div class="pivot"><button data-act="tab" data-arg="sum" class="${S.tab === 'sum' ? 'on' : ''}">Итоги</button><button data-act="tab" data-arg="text" class="${S.tab === 'text' ? 'on' : ''}">Расшифровка</button></div>
+    <div class="cols ${S.tab}"><section class="col text" data-scroll="t-${m.id}"><div class="col-head"><h2>Расшифровка</h2></div>${m.status === 'work' ? `<div class="empty">${ic('text')}<p>Имена и реплики появятся, когда закончится расшифровка.</p></div>` : m.lines.map((l, i) => `<div class="line" data-line="${i}" data-act="line"><button class="at num" data-act="line" title="Слушать с этого места">${clock(l[0])}</button>${whoBtn(m, l[1])}<p class="selectable">${hl(l[2], S.q)}</p></div>`).join('')}</section>
+      <section class="col sum" data-scroll="s-${m.id}"><div class="col-head"><h2>Итоги</h2>${m.status === 'ok' && !S.editSum ? `<button class="btn subtle small" data-act="sum-edit">${ic('edit', 's14')}Изменить</button>` : ''}</div>${summaryHtml(m)}</section></div>`}</div>`;
+}
+
+let first = true;
+const View = {
+  searchLeaves: true,
+  render: () => `<header class="titlebar"><div class="tb-left">${S.page === 'meeting' ? `<button class="btn subtle icon" data-act="back" title="К неделе" aria-label="К неделе" style="margin-left:-8px">${ic('back')}</button>` : ''}${recoIcon('idle', 16)}<span class="tb-name">Reco</span></div>${searchBox()}<div class="tb-right"><a class="btn subtle icon" href="${page('settings.html')}" title="Настройки" aria-label="Настройки">${ic('settings')}</a>${caps()}</div></header>
+    ${S.meetings.length ? `<main class="main at-${S.page}">${S.page === 'meeting' ? '' : left()}<div class="content">${S.page === 'meeting' && cur() ? meeting() : S.q || S.st !== 'all' ? results() : week()}</div></main>` : `<main style="flex:1;min-height:0;background:var(--layer);border-top:1px solid var(--card-stroke)">${noMeetings()}</main>`}`,
+  after() { const w = $('.grid-wrap'); if (w && first) { first = false; w.scrollTop = .8 * PX; } },
+};
+draw(); showFirstHit();
+</script>
+</body>
+</html>

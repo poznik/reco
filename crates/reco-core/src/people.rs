@@ -1,0 +1,612 @@
+//! Знакомые голоса: чей это голос и как подписать его в других встречах.
+//!
+//! Отпечаток каждого голоса лежит в служебном файле своей встречи. Имена, которые поставил человек,
+//! учат; имена, которые поставил Reco, — только следствие. Поэтому после любой правки всё
+//! пересчитывается заново: [`recognize`] приводит встречи к тому, что следует из слов человека.
+//! Поставленное имя держится, пока голос на него похож: удалённая встреча или забытый голос
+//! не должны снимать подписи с остальных встреч.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use crate::library::{self, ids, read_json, share};
+use crate::stages;
+use crate::talk::{self, Names};
+
+/// Чисел в отпечатке.
+pub const SIZE: usize = 192;
+/// Какой сетью снят отпечаток: другая сеть даёт другие числа.
+const MADE_BY: &str = "ecapa-voxceleb";
+/// Похожи настолько, что имя ставится само. Разные люди в проверке давали не больше 0,62.
+const SURE: f32 = 0.70;
+/// Похожи настолько, что стоит спросить.
+const ASK: f32 = 0.55;
+/// Настолько лучший должен обгонять второго, иначе это не уверенность.
+const LEAD: f32 = 0.10;
+/// Столько речи нужно, чтобы поставить имя без вопроса, секунды.
+const SURE_S: f64 = 16.0;
+/// Столько речи нужно, чтобы вообще сравнивать.
+pub const LEAST_S: f64 = 8.0;
+/// Столько свежих отпечатков одного имени сравниваем: больше точности не добавляют.
+const RECENT: usize = 8;
+
+/// Отпечаток: числа длины 1 и сколько речи за ними.
+#[derive(Clone, Debug, PartialEq)]
+struct Print {
+    seconds: f64,
+    v: Vec<f32>,
+}
+
+impl Print {
+    fn like(&self, other: &Self) -> f32 {
+        self.v.iter().zip(&other.v).map(|(a, b)| a * b).sum()
+    }
+
+    fn read(v: &Value) -> Option<Self> {
+        let v_ = v["v"].as_str()?;
+        if v_.len() != SIZE * 2 {
+            return None;
+        }
+        let number = |i: usize| u8::from_str_radix(v_.get(i * 2..i * 2 + 2)?, 16).ok().map(|b| f32::from(b as i8));
+        let v_: Vec<f32> = (0..SIZE).map(number).collect::<Option<_>>()?;
+        Some(Self { seconds: v["seconds"].as_f64().unwrap_or(0.0), v: unit(v_)? })
+    }
+}
+
+fn unit(mut v: Vec<f32>) -> Option<Vec<f32>> {
+    let long = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !long.is_finite() || long <= 0.0 {
+        return None;
+    }
+    v.iter_mut().for_each(|x| *x /= long);
+    Some(v)
+}
+
+/// Отпечаток для файла: по байту на число, этого хватает с запасом. `None` — числа негодные.
+pub fn pack(v: &[f32], seconds: f64) -> Option<Value> {
+    let v = unit(v.to_vec()).filter(|v| v.len() == SIZE)?;
+    let most = v.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let text: String = v.iter().map(|x| format!("{:02x}", (x / most * 127.0).round() as i8 as u8)).collect();
+    Some(json!({ "seconds": (seconds * 10.0).round() / 10.0, "v": text }))
+}
+
+/// Записывает отпечатки встречи: по номеру голоса. Голос без отпечатка тоже записан: второй раз его не снимают.
+pub fn store(folder: &Path, voices: &Value) -> io::Result<()> {
+    stages::update(folder, |all| drop(all.insert("prints".into(), json!({ "by": MADE_BY, "voices": voices }))))
+}
+
+/// Отпечатков у встречи ещё нет.
+pub fn wanted(state: &Value) -> bool {
+    state["prints"]["by"] != MADE_BY
+}
+
+/// Голос одной встречи.
+struct Voice {
+    n: String,
+    name: Option<String>,
+    /// Имя поставил Reco.
+    auto: bool,
+    print: Option<Print>,
+}
+
+struct Room {
+    id: String,
+    voices: Vec<Voice>,
+    /// О ком здесь спрашивает Reco и кого человек уже отклонил.
+    like: Value,
+    not: Value,
+}
+
+fn room(root: &Path, id: &str) -> Option<Room> {
+    let folder = root.join(id);
+    let mut state = stages::state(&folder);
+    if wanted(&state) {
+        return None;
+    }
+    let speakers = read_json(&folder.join("speakers.json")).unwrap_or_default();
+    let names = Names::read(&speakers);
+    let list = state["prints"]["voices"].as_object()?;
+    let voices = list.iter().map(|(n, v)| Voice {
+        n: n.clone(),
+        name: n.parse().ok().and_then(|n: u32| names.voices.get(&n).cloned()),
+        auto: talk::is_auto(&speakers, n),
+        print: Print::read(v),
+    });
+    let voices = voices.collect();
+    Some(Room { id: id.into(), voices, like: state["like"].take(), not: state["not"].take() })
+}
+
+fn rooms(root: &Path) -> Vec<Room> {
+    share(&ids(root), |id| room(root, id))
+}
+
+/// Отпечатки людей, которых назвал человек. Встречи идут от свежих к старым.
+type Known<'a> = BTreeMap<&'a str, Vec<&'a Print>>;
+
+fn known(rooms: &[Room]) -> Known<'_> {
+    let mut all = Known::new();
+    for v in rooms.iter().flat_map(|r| &r.voices).filter(|v| !v.auto) {
+        if let (Some(name), Some(print)) = (&v.name, v.print.as_ref().filter(|p| p.seconds >= LEAST_S)) {
+            let list = all.entry(name).or_default();
+            if list.len() < RECENT {
+                list.push(print);
+            }
+        }
+    }
+    all
+}
+
+/// Что решили о голосе.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Sure,
+    Ask,
+    Stranger,
+}
+
+struct Guess<'a> {
+    verdict: Verdict,
+    name: Option<&'a str>,
+    best: f32,
+    second: f32,
+}
+
+fn guess<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Guess<'a> {
+    let refused = |name: &str| not.as_array().into_iter().flatten().any(|n| n == name);
+    let mut all: Vec<(f32, f64, &str)> = Vec::new();
+    for (name, prints) in known.iter().filter(|(name, _)| !refused(name)) {
+        let best = prints.iter().map(|p| (print.like(p), p.seconds)).max_by(|a, b| a.0.total_cmp(&b.0));
+        all.extend(best.map(|(like, seconds)| (like, seconds, *name)));
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let second = all.get(1).map_or(0.0, |a| a.0);
+    let Some(&(best, seconds, name)) = all.first().filter(|_| print.seconds >= LEAST_S) else {
+        return Guess { verdict: Verdict::Stranger, name: None, best: all.first().map_or(0.0, |a| a.0), second };
+    };
+    let verdict = if best >= SURE && best - second >= LEAD && print.seconds.min(seconds) >= SURE_S {
+        Verdict::Sure
+    } else if best >= ASK {
+        Verdict::Ask
+    } else {
+        Verdict::Stranger
+    };
+    Guess { verdict, name: (verdict != Verdict::Stranger).then_some(name), best, second }
+}
+
+/// Одна исправленная встреча: прежние файлы вернёт [`restore`].
+#[derive(Debug)]
+pub struct Change {
+    pub id: String,
+    pub files: Value,
+}
+
+/// Итог узнавания, для окна и журнала. Имён в `judged` нет.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub changed: Vec<Change>,
+    /// Встречи, которые сейчас трогать нельзя: к ним вернёмся.
+    pub skipped: usize,
+    pub known: usize,
+    pub voices: usize,
+    pub judged: Vec<Value>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Остаётся ли имя, которое Reco поставил раньше: без новых доводов подпись не снимается.
+fn holds(name: &str, print: &Print, known: &Known, not: &Value, dropped: &BTreeSet<String>) -> bool {
+    if not.as_array().into_iter().flatten().any(|n| n == name) {
+        return false;
+    }
+    match known.get(name) {
+        Some(prints) => prints.iter().any(|p| print.like(p) >= ASK),
+        None => !dropped.contains(name),
+    }
+}
+
+/// Подписывает голоса во всех встречах по тому, кого назвал человек. Имена от человека не меняет.
+/// `busy` — встреча сейчас занята. `dropped` — имена, которые человек только что снял или исправил.
+pub fn recognize(root: &Path, busy: &dyn Fn(&str) -> bool, dropped: &BTreeSet<String>) -> Report {
+    let rooms = rooms(root);
+    let known = known(&rooms);
+    let mut report = Report { known: known.len(), ..Report::default() };
+    for room in &rooms {
+        if busy(&room.id) {
+            report.skipped += 1;
+            continue;
+        }
+        report.voices += room.voices.len();
+        // диктор уже отличил эти голоса друг от друга, поэтому одно имя дважды само не ставится
+        let mut taken: BTreeSet<&str> =
+            room.voices.iter().filter(|v| !v.auto).filter_map(|v| v.name.as_deref()).collect();
+        let open = room.voices.iter().filter(|v| v.auto || v.name.is_none());
+        let mut open: Vec<(&Voice, Guess)> =
+            open.filter_map(|v| Some((v, guess(v.print.as_ref()?, &known, &room.not[&v.n])))).collect();
+        open.sort_by(|a, b| b.1.best.total_cmp(&a.1.best));
+        let mut like = Map::new();
+        let (mut files, mut touched) = (Map::new(), false);
+        for (voice, mut g) in open {
+            if let (Some(name), Some(print)) = (voice.name.as_deref(), &voice.print)
+                && g.verdict != Verdict::Sure
+                && holds(name, print, &known, &room.not[&voice.n], dropped)
+            {
+                (g.verdict, g.name) = (Verdict::Sure, Some(name));
+            }
+            if let (Verdict::Sure, Some(name)) = (g.verdict, g.name)
+                && !taken.insert(name)
+            {
+                g.verdict = Verdict::Ask;
+            }
+            let now = g.name.filter(|_| g.verdict == Verdict::Sure);
+            if let (Verdict::Ask, Some(name)) = (g.verdict, g.name) {
+                like.insert(voice.n.clone(), name.into());
+            }
+            let differs = now != voice.name.as_deref();
+            if differs {
+                match library::put_name(&root.join(&room.id), &voice.n, now, true) {
+                    Ok(undo) => {
+                        touched = true;
+                        // прежний вид — тот, что был до первой из правок
+                        for (name, old) in undo.as_object().into_iter().flatten() {
+                            files.entry(name.clone()).or_insert_with(|| old.clone());
+                        }
+                    }
+                    Err(e) => report.failed.push((room.id.clone(), e.to_string())),
+                }
+            }
+            if differs || room.like[&voice.n].is_string() != (g.verdict == Verdict::Ask) {
+                let verdict = format!("{:?}", g.verdict).to_lowercase();
+                let round = |x: f32| (f64::from(x) * 100.0).round() / 100.0;
+                report
+                    .judged
+                    .push(json!({ "folder": room.id, "voice": voice.n, "verdict": verdict, "best": round(g.best),
+                    "second": round(g.second), "seconds": voice.print.as_ref().map(|p| p.seconds) }));
+            }
+        }
+        if touched {
+            // расшифровка пишется заново из остальных файлов, хранить её прежний вид незачем
+            files.remove("transcript.md");
+            report.changed.push(Change { id: room.id.clone(), files: files.into() });
+        }
+        let like = if like.is_empty() { Value::Null } else { like.into() };
+        if like != room.like
+            && let Err(e) = keep(&root.join(&room.id), "like", like)
+        {
+            report.failed.push((room.id.clone(), e.to_string()));
+        }
+    }
+    report
+}
+
+fn keep(folder: &Path, key: &str, value: Value) -> io::Result<()> {
+    stages::update(
+        folder,
+        |all| {
+            if value.is_null() { drop(all.remove(key)) } else { drop(all.insert(key.into(), value)) }
+        },
+    )
+}
+
+/// Снимает вопросы о голосах: узнавание выключили. Имена остаются.
+pub fn hush(root: &Path) -> io::Result<()> {
+    let asked = |id: &String| stages::state(&root.join(id))["like"].is_object();
+    ids(root).iter().filter(|id| asked(id)).try_for_each(|id| keep(&root.join(id), "like", Value::Null))
+}
+
+/// Возвращает встречи, которые исправил [`recognize`].
+pub fn restore(root: &Path, changed: &Value) -> io::Result<Vec<String>> {
+    let mut done = Vec::new();
+    for c in changed.as_array().into_iter().flatten() {
+        let id = c["id"].as_str().unwrap_or_default();
+        let folder = library::folder(root, id)?;
+        library::restore(&folder, &c["files"])?;
+        library::repaint(&folder)?;
+        done.push(id.to_owned());
+    }
+    Ok(done)
+}
+
+/// «Нет»: в этой встрече этот голос — не он. `on: false` отменяет отказ.
+pub fn refuse(folder: &Path, voice: &str, name: &str, on: bool) -> io::Result<()> {
+    let mut not = stages::state(folder)["not"].take();
+    if !not.is_object() {
+        not = json!({});
+    }
+    let mut list = not[voice].as_array().cloned().unwrap_or_default();
+    list.retain(|n| n != name);
+    if on {
+        list.push(name.into());
+    }
+    if list.is_empty() {
+        not.as_object_mut().map(|m| m.remove(voice));
+    } else {
+        not[voice] = list.into();
+    }
+    keep(folder, "not", if not == json!({}) { Value::Null } else { not })
+}
+
+/// Люди, которых Reco узнаёт: имя, сколько встреч, когда последняя и фраза, чтобы послушать.
+pub fn list(root: &Path) -> Vec<Value> {
+    let rooms = rooms(root);
+    let known = known(&rooms);
+    let mut out: Vec<Value> = Vec::new();
+    for name in known.keys() {
+        let own = |r: &&Room| r.voices.iter().any(|v| v.name.as_deref() == Some(name));
+        let theirs: Vec<&Room> = rooms.iter().filter(own).collect();
+        // образец — из встречи, где имя поставил человек
+        let sample = theirs.iter().find_map(|r| {
+            let voice = r.voices.iter().find(|v| !v.auto && v.name.as_deref() == Some(name))?;
+            let folder = root.join(&r.id);
+            folder.join(stages::TRACKS[1]).is_file().then(|| phrase(&folder, &voice.n)).flatten()
+        });
+        out.push(
+            json!({ "name": name, "meetings": theirs.len(), "last": theirs.first().map(|r| &r.id), "sample": sample }),
+        );
+    }
+    let last = |v: &Value| v["last"].as_str().unwrap_or_default().to_owned();
+    out.sort_by_key(|v| Reverse(last(v)));
+    out
+}
+
+/// Самая длинная фраза голоса, пока молчат остальные.
+fn phrase(folder: &Path, voice: &str) -> Option<Value> {
+    let segments = read_json(&folder.join("transcript.json")).and_then(|t| talk::read(&t))?;
+    let n: u32 = voice.parse().ok()?;
+    let mine = |s: &talk::Segment| !s.me && s.voice == Some(n);
+    let alone = |a: &talk::Segment| !segments.iter().any(|b| !mine(b) && b.start < a.end && a.start < b.end);
+    let best = segments.iter().filter(|s| mine(s)).max_by_key(|s| (alone(s), s.end - s.start))?;
+    Some(json!({ "id": folder.file_name()?.to_string_lossy(), "start": best.start, "end": best.end }))
+}
+
+/// Забывает голос: отпечатки человека удаляются во всех встречах, имена остаются.
+/// Ответ — удалённое, его возвращает [`remember`].
+pub fn forget(root: &Path, name: &str) -> io::Result<Value> {
+    let mut removed = Vec::new();
+    for room in rooms(root) {
+        let folder = root.join(&room.id);
+        for v in room.voices.iter().filter(|v| v.name.as_deref() == Some(name) && v.print.is_some()) {
+            let old = stages::state(&folder)["prints"]["voices"][&v.n].take();
+            stages::update(&folder, |all| {
+                if let Some(print) = all["prints"]["voices"][&v.n].as_object_mut() {
+                    print.remove("v");
+                }
+            })?;
+            removed.push(json!({ "id": room.id, "voice": v.n, "print": old }));
+        }
+    }
+    Ok(removed.into())
+}
+
+pub fn remember(root: &Path, removed: &Value) -> io::Result<()> {
+    for r in removed.as_array().into_iter().flatten() {
+        let folder = library::folder(root, r["id"].as_str().unwrap_or_default())?;
+        let voice = r["voice"].as_str().unwrap_or_default();
+        if Print::read(&r["print"]).is_none() {
+            return Err(io::Error::other("непонятно, что вернуть"));
+        }
+        stages::update(&folder, |all| {
+            // за это время встречу могли расшифровать заново, тогда номера голосов другие
+            if let Some(print) = all.get_mut("prints").and_then(|p| p["voices"].get_mut(voice)) {
+                *print = r["print"].clone();
+            }
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::talk::Segment;
+
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("reco-people-{}-{name}", std::process::id()));
+            fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+
+        /// Встреча с голосами: отпечаток и сколько секунд речи.
+        fn meeting(&self, id: &str, voices: &[(&[f32], f64)]) -> PathBuf {
+            let folder = self.0.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            let line = |i: usize| Segment {
+                start: i as u64 * 1000,
+                end: i as u64 * 1000 + 900,
+                text: format!("Реплика {i}."),
+                me: false,
+                voice: Some(i as u32 + 1),
+            };
+            let lines: Vec<Segment> = (0..voices.len()).map(line).collect();
+            fs::write(folder.join("meta.json"), "{}").unwrap();
+            fs::write(folder.join("transcript.json"), talk::transcript(&lines, "д", "м", "с").to_string()).unwrap();
+            fs::write(folder.join("speakers.json"), talk::speakers(None).to_string()).unwrap();
+            fs::write(folder.join("summary.md"), "## Задачи\n- Собеседник 1: смета\n- Собеседник 2: план\n").unwrap();
+            let prints =
+                voices.iter().enumerate().map(|(i, (v, s))| ((i + 1).to_string(), pack(&full(v), *s).unwrap()));
+            store(&folder, &Value::Object(prints.collect())).unwrap();
+            folder
+        }
+
+        fn names(&self, id: &str) -> Vec<Option<String>> {
+            let r = room(&self.0, id).unwrap();
+            r.voices.into_iter().map(|v| v.name.map(|n| if v.auto { format!("{n}*") } else { n })).collect()
+        }
+
+        fn look(&self) -> Report {
+            self.drop(&[])
+        }
+
+        fn drop(&self, names: &[&str]) -> Report {
+            let report = recognize(&self.0, &|_| false, &names.iter().map(|n| (*n).to_owned()).collect());
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            report
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn full(v: &[f32]) -> Vec<f32> {
+        let mut all = v.to_vec();
+        all.resize(SIZE, 0.0);
+        all
+    }
+
+    const ANNA: &[f32] = &[1.0, 0.0, 0.0];
+    const VERA: &[f32] = &[0.0, 1.0, 0.0];
+    /// Похожи на Анну на 0,89 и 0,6.
+    const NEAR: &[f32] = &[0.89, 0.0, 0.456];
+    const MAYBE: &[f32] = &[0.6, 0.0, 0.8];
+
+    fn some(names: &[&str]) -> Vec<Option<String>> {
+        names.iter().map(|n| Some((*n).to_owned()).filter(|n| !n.is_empty())).collect()
+    }
+
+    #[test]
+    fn отпечаток_помещается_в_файл_без_потерь() {
+        let v: Vec<f32> = (0..SIZE).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.3).collect();
+        let print = Print::read(&pack(&v, 21.04).unwrap()).unwrap();
+        let exact = Print { seconds: 21.0, v: unit(v).unwrap() };
+        assert!(print.like(&exact) > 0.9999 && print.seconds == 21.0);
+        assert!(pack(&full(&[]), 9.0).is_none() && Print::read(&json!({ "seconds": 3, "v": "zz" })).is_none());
+    }
+
+    #[test]
+    fn имя_расходится_по_встречам_и_возвращается() {
+        let h = Home::new("spread");
+        let new = h.meeting("2026.12.24-1000", &[(ANNA, 60.0), (VERA, 60.0)]);
+        let old = h.meeting("2026.12.20-1000", &[(VERA, 40.0), (NEAR, 40.0)]);
+        h.meeting("2026.12.19-1000", &[(MAYBE, 40.0)]);
+        h.meeting("2026.12.18-1000", &[(NEAR, 12.0)]);
+        assert!(h.look().changed.is_empty());
+        let before = fs::read_to_string(old.join("summary.md")).unwrap();
+        library::set_name(&new, "1", Some("Анна")).unwrap();
+        let report = h.look();
+        assert_eq!((report.changed.len(), report.known), (1, 1), "{:?}", report.judged);
+        assert_eq!(h.names("2026.12.20-1000"), some(&["", "Анна*"]));
+        assert!(fs::read_to_string(old.join("summary.md")).unwrap().contains("- Анна: план"));
+        assert!(fs::read_to_string(old.join("transcript.md")).unwrap().contains("Анна:"));
+        // сомнение и короткая речь — вопрос
+        for id in ["2026.12.19-1000", "2026.12.18-1000"] {
+            assert_eq!((h.names(id), stages::state(&h.0.join(id))["like"]["1"].as_str()), (some(&[""]), Some("Анна")));
+        }
+        // имя, которое поставил Reco, не подтверждено для внешних программ
+        let speakers = read_json(&old.join("speakers.json")).unwrap();
+        assert_eq!(speakers["sources"]["voices"], json!({ "2": "voice" }));
+        assert!(h.look().changed.is_empty(), "второй раз менять нечего");
+        // человек исправил имя: узнанные следуют за ним
+        library::set_name(&new, "1", Some("Анна Липова")).unwrap();
+        let undo: Vec<Value> = h.look().changed.iter().map(|c| json!({ "id": c.id, "files": c.files })).collect();
+        assert_eq!(h.names("2026.12.20-1000"), some(&["", "Анна Липова*"]));
+        library::set_name(&new, "1", Some("Анна")).unwrap();
+        assert_eq!(restore(&h.0, &undo.into()).unwrap(), ["2026.12.20-1000"]);
+        assert!(h.look().changed.is_empty() && h.names("2026.12.20-1000") == some(&["", "Анна*"]));
+        // имя сняли: у остальных оно тоже держаться не на чем
+        library::set_name(&new, "1", None).unwrap();
+        h.drop(&["Анна"]);
+        assert_eq!(h.names("2026.12.20-1000"), some(&["", ""]));
+        assert_eq!(fs::read_to_string(old.join("summary.md")).unwrap(), before);
+        assert!(stages::state(&h.0.join("2026.12.19-1000"))["like"].is_null());
+    }
+
+    #[test]
+    fn имя_от_человека_не_меняется_а_подтверждённое_учит() {
+        let h = Home::new("human");
+        let a = h.meeting("2026.12.24-1000", &[(ANNA, 60.0)]);
+        let b = h.meeting("2026.12.20-1000", &[(NEAR, 40.0)]);
+        library::set_name(&b, "1", Some("Вера")).unwrap();
+        library::set_name(&a, "1", Some("Анна")).unwrap();
+        assert!(h.look().changed.is_empty());
+        assert_eq!(h.names("2026.12.20-1000"), some(&["Вера"]));
+        // похожая сразу на двоих: решает человек
+        let c = h.meeting("2026.12.18-1000", &[(NEAR, 40.0)]);
+        library::set_name(&b, "1", Some("Анна")).unwrap();
+        h.look();
+        assert_eq!(h.names("2026.12.18-1000"), some(&["Анна*"]));
+        library::set_name(&c, "1", Some("Анна")).unwrap();
+        assert_eq!(h.names("2026.12.18-1000"), some(&["Анна"]));
+        let speakers = read_json(&c.join("speakers.json")).unwrap();
+        assert_eq!((&speakers["names"]["them"], &speakers["sources"]["voices"]), (&"Анна".into(), &Value::Null));
+    }
+
+    #[test]
+    fn одно_имя_двум_голосам_встречи_само_не_ставится() {
+        let h = Home::new("twice");
+        library::set_name(&h.meeting("2026.12.24-1000", &[(ANNA, 60.0)]), "1", Some("Анна")).unwrap();
+        h.meeting("2026.12.20-1000", &[(NEAR, 40.0), (ANNA, 40.0)]);
+        h.look();
+        assert_eq!(h.names("2026.12.20-1000"), some(&["", "Анна*"]));
+        assert_eq!(stages::state(&h.0.join("2026.12.20-1000"))["like"], json!({ "1": "Анна" }));
+    }
+
+    #[test]
+    fn отказ_помнится_а_занятая_встреча_ждёт() {
+        let h = Home::new("refuse");
+        library::set_name(&h.meeting("2026.12.24-1000", &[(ANNA, 60.0)]), "1", Some("Анна")).unwrap();
+        let old = h.meeting("2026.12.20-1000", &[(MAYBE, 40.0)]);
+        let report = recognize(&h.0, &|id| id == "2026.12.20-1000", &BTreeSet::new());
+        assert_eq!((report.skipped, stages::state(&old)["like"].is_null()), (1, true));
+        h.look();
+        assert_eq!(stages::state(&old)["like"]["1"], "Анна");
+        refuse(&old, "1", "Анна", true).unwrap();
+        h.look();
+        assert!(stages::state(&old)["like"].is_null());
+        refuse(&old, "1", "Анна", false).unwrap();
+        h.look();
+        assert!(stages::state(&old)["like"]["1"] == "Анна" && stages::state(&old)["not"].is_null());
+    }
+
+    #[test]
+    fn подпись_держится_без_встречи_где_её_дали() {
+        let h = Home::new("holds");
+        let new = h.meeting("2026.12.24-1000", &[(ANNA, 60.0)]);
+        library::set_name(&new, "1", Some("Анна")).unwrap();
+        let old = h.meeting("2026.12.20-1000", &[(NEAR, 40.0)]);
+        h.look();
+        fs::remove_dir_all(&new).unwrap();
+        assert!(h.look().changed.is_empty());
+        assert_eq!(h.names("2026.12.20-1000"), some(&["Анна*"]));
+        // человек сказал, что это не она
+        refuse(&old, "1", "Анна", true).unwrap();
+        assert_eq!((h.look().changed.len(), h.names("2026.12.20-1000")), (1, some(&[""])));
+        // узнавание выключили: вопросов больше нет
+        refuse(&old, "1", "Анна", false).unwrap();
+        keep(&old, "like", json!({ "1": "Анна" })).unwrap();
+        hush(&h.0).unwrap();
+        assert!(stages::state(&old)["like"].is_null());
+    }
+
+    #[test]
+    fn забытый_голос_не_узнаётся_имена_остаются() {
+        let h = Home::new("forget");
+        let new = h.meeting("2026.12.24-1000", &[(ANNA, 60.0), (VERA, 60.0)]);
+        library::set_name(&new, "1", Some("Анна")).unwrap();
+        fs::write(new.join("call.opus"), "звук").unwrap();
+        h.meeting("2026.12.20-1000", &[(NEAR, 40.0)]);
+        h.look();
+        let people = list(&h.0);
+        assert_eq!((people.len(), &people[0]["name"], &people[0]["meetings"]), (1, &"Анна".into(), &2.into()));
+        assert_eq!(people[0]["sample"], json!({ "id": "2026.12.24-1000", "start": 0, "end": 900 }));
+        let removed = forget(&h.0, "Анна").unwrap();
+        assert_eq!(removed.as_array().unwrap().len(), 2);
+        assert!(list(&h.0).is_empty() && !wanted(&stages::state(&new)), "второй раз отпечаток не снимаем");
+        h.meeting("2026.12.18-1000", &[(NEAR, 40.0)]);
+        assert!(h.look().changed.is_empty());
+        assert_eq!((h.names("2026.12.24-1000"), h.names("2026.12.20-1000")), (some(&["Анна", ""]), some(&["Анна*"])));
+        remember(&h.0, &removed).unwrap();
+        h.look();
+        assert_eq!((list(&h.0).len(), h.names("2026.12.18-1000")), (1, some(&["Анна*"])));
+    }
+}

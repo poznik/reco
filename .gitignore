@@ -1,0 +1,6 @@
+/target
+/dist
+.env
+*.opus
+*.wav
+__pycache__/

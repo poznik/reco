@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: виджет во время записи</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  body { background: linear-gradient(160deg, #c9dcf2, #9fbfe3 45%, #7ea6d6); }
+  :root[data-theme="dark"] body { background: linear-gradient(160deg, #14233a, #12305a 50%, #0c1f3d); }
+  .desk { position: relative; height: 100%; display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; padding: 20px; overflow: hidden; }
+  .notes { display: grid; align-content: start; gap: 12px; overflow: auto; min-height: 0; }
+  .sheet { background: var(--flyout); border: 1px solid var(--flyout-stroke); border-radius: 8px; padding: 14px 16px 16px; }
+  .sheet h2 { margin-bottom: 8px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; }
+
+  /* Окно созвона под виджетом: видно, сколько он закрывает */
+  .callwin { align-self: center; height: min(560px, 100%); border-radius: 8px; overflow: hidden; border: 1px solid var(--flyout-stroke); box-shadow: var(--shadow-flyout); background: #20232b; color: #fff; display: grid; grid-template-rows: 36px minmax(0, 1fr) 52px; }
+  .callwin .bar { display: flex; align-items: center; gap: 8px; padding: 0 12px; background: #2a2e38; font: 12px/16px var(--font-small); }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; min-height: 0; }
+  .tiles div { border-radius: 6px; background: #343946; display: grid; place-items: center; }
+  .tiles span { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; font: 600 20px/28px var(--font-display); background: #4a5163; }
+  .tools { display: flex; align-items: center; justify-content: center; gap: 12px; }
+  .tools i { width: 32px; height: 32px; border-radius: 50%; background: #3d4352; display: grid; place-items: center; }
+
+  .float { position: absolute; z-index: 20; display: grid; gap: 6px; width: 376px; max-width: calc(100vw - 24px); }
+  .w { background: var(--flyout); border: 1px solid var(--ctl-stroke-b); border-radius: 8px; box-shadow: var(--shadow-flyout); overflow: hidden; }
+  .w-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; height: 40px; padding: 0 4px 0 12px; gap: 8px; cursor: grab; }
+  .w-row .time { font-weight: 600; }
+  .w-card { display: grid; padding: 8px 4px 8px 12px; gap: 2px; cursor: grab; }
+  .w-card .line { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+  .w-card .name { margin: 0 4px 0 -8px; }
+  .name { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; padding: 4px 8px; border: 1px solid transparent; border-radius: 4px; background: none; text-align: left; cursor: pointer; }
+  .name:hover { background: var(--subtle-hover); }
+  .name .ic { flex: none; font-size: 12px; color: var(--text-3); }
+  .name.ask { color: var(--accent-text); font-weight: 600; } .name.ask .ic { color: inherit; }
+  .w-note { padding: 0 12px 10px; } .w-note .progress > i { background: var(--text-2); transition: width 1s linear; }
+  .w-warn { display: flex; gap: 8px; padding: 6px 12px 8px; background: var(--caution-bg); font: 12px/16px var(--font-small); }
+
+  .w-edit { border-top: 1px solid var(--divider); padding: 12px 12px 8px; display: grid; gap: 8px; }
+  .w-edit .field { width: 100%; }
+  .w-edit .own { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .evs { display: grid; margin: 0 -8px; max-height: 296px; overflow: auto; }
+  .evs h3 { font: 600 12px/16px var(--font-small); color: var(--text-2); padding: 6px 8px 4px; }
+  .evs button { display: grid; grid-template-columns: 44px minmax(0, 1fr) 16px; gap: 8px; align-items: start; border: 0; border-radius: 4px; background: none; text-align: left; padding: 6px 8px; }
+  .evs button:hover, .evs button:focus-visible { background: var(--subtle-hover); } .evs button.on { background: var(--selected); }
+  .evs .plain { grid-template-columns: 16px minmax(0, 1fr); align-items: center; }
+
+  /* В панели задач: кружок у левого края, из него вырастает строка. Высота панели Windows 11 — 48 */
+  .screen { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) 48px; }
+  .bar11 { position: relative; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--mica) 88%, transparent); border-top: 1px solid var(--card-stroke); }
+  .bar11 .app { width: 44px; height: 48px; display: grid; place-items: center; }
+  .bar11 .win { display: grid; grid-template-columns: 9px 9px; gap: 2px; } .bar11 .win i { height: 9px; background: var(--accent); border-radius: 1px; }
+  .bar11 .clock { position: absolute; right: 12px; text-align: right; font: 12px/16px var(--font-small); }
+  .slot { position: absolute; left: 4px; top: 3px; display: flex; gap: 6px; }
+  .t { display: flex; align-items: center; height: 40px; max-width: 320px; overflow: hidden; border: 1px solid var(--ctl-stroke-b); border-radius: 20px; background: var(--card); color: var(--text); }
+  .t.on { padding-right: 5px; }
+  .t .tb-sign { flex: none; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: none; display: grid; place-items: center; }
+  button.tb-sign:hover, .t .tb-say:hover { background: var(--subtle-hover); }
+  .t.still .tb-sign svg { filter: grayscale(1); opacity: .55; }
+  .tb-count { position: relative; width: 28px; height: 28px; display: grid; place-items: center; font: 600 12px/16px var(--font-small); }
+  .tb-count svg { position: absolute; inset: 0; transform: rotate(-90deg); } .tb-count circle { fill: none; stroke-width: 2.4; stroke: var(--ctl-stroke-b); }
+  .tb-count circle + circle { stroke: var(--rec); stroke-linecap: round; transition: stroke-dashoffset 1s linear; } .tb-count.end circle + circle { stroke: var(--text-2); }
+  .t .tb-say { flex: 0 1 auto; min-width: 0; height: 36px; margin-right: 4px; padding: 0 8px 0 4px; border: 0; border-radius: 4px; background: none; display: grid; gap: 0; align-content: center; align-items: center; text-align: left; }
+  .t .tb-say .tb-top { display: flex; align-items: center; gap: 6px; min-width: 0; font: 600 13px/18px var(--font); } .t .tb-say .ic { flex: none; font-size: 12px; color: var(--text-3); }
+  .t .tb-say.ask .tb-top, .t .tb-say.ask .ic { color: var(--accent-text); }
+  .t .tb-say .tb-low { font: 12px/16px var(--font-small); color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .t .tb-low.warn { color: var(--caution); }
+  .t .btn { border-radius: 16px; } .t .pen { display: none; }
+  .tight .t .tb-top { display: none; } .tight .t .pen { display: inline; margin-left: 6px; } .tight .t .more { display: none; }
+  .tiny .t.on { padding: 0; } .tiny .t .tb-say, .tiny .t .btn { display: none; }
+  .pop { position: absolute; z-index: 20; left: 12px; bottom: 60px; width: 376px; max-width: calc(100vw - 24px); animation: rise .18s cubic-bezier(0, 0, 0, 1); } .pop .w-edit { border-top: 0; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+
+  @media (max-width: 859px) {
+    .desk { grid-template-columns: minmax(0, 1fr); grid-template-rows: 218px minmax(0, 1fr); gap: 12px; padding: 12px; }
+    .callwin { align-self: stretch; height: auto; }
+  }
+</style>
+</head>
+<body>
+<div id="app" style="height:100%"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+/* События календаря на сегодня. Сейчас 15:15 */
+const EVENTS = [
+  { id: 'e1', from: '15:00', to: '16:00', topic: byId('m01').topic, people: ['Рената Зимородова', 'Глеб Ольховский'] },
+  { id: 'e2', from: '15:00', to: '15:30', topic: 'Планёрка по поставкам саженцев', people: ['Марина Осокина', 'Тимур Бережной', 'Инга Сойкина'] },
+  { id: 'e3', from: '14:00', to: '15:00', topic: 'Разбор заявок на экскурсии', people: ['Дарья Полынина'] },
+  { id: 'e4', from: '15:30', to: '16:00', topic: 'Набор сезонных смен', people: ['Лев Гречишников', 'Софья Вербина'] },
+];
+const CASES = { idle: 'Ждёт созвон', start: 'Начинает запись', rec: 'Имя из календаря', untitled: 'Без имени', edit: 'Правка имени', nocal: 'Календарь не ответил', paused: 'Пауза', silent: 'Звонок молчит', two: 'Два созвона', ending: 'Созвон закончился', tight: 'Мало места', hidden: 'Скрыт' };
+const FORMS = { bar: 'В панели задач', row: 'Строка', card: 'Карточка' };
+const LEAD = 10; /* записи короче Reco не хранит: столько идёт отсчёт до начала */
+let now = P.get('case') in CASES ? P.get('case') : 'rec', form = P.get('form') in FORMS ? P.get('form') : 'bar';
+/* Записи на экране. ev — встреча календаря, own — имя от человека, оно главнее */
+let recs, open = null, spot = null, lead = null, tour = 0;
+const wasWide = {};
+const nameOf = r => r.own || EVENTS.find(e => e.id === r.ev)?.topic || null;
+function reset() {
+  recs = [{ id: 'a', ev: ['untitled', 'nocal'].includes(now) ? null : 'e1', own: null, paused: now === 'paused' }];
+  if (now === 'two') recs.push({ id: 'b', ev: null, own: null, app: 'dove', time: '3:05' });
+  open = ['edit', 'nocal'].includes(now) ? 'a' : null;
+  S.end = now === 'ending' ? 14 : null; lead = now === 'start' ? 8 : null;
+}
+reset();
+
+const head = r => {
+  const end = S.end !== null, dot = end || r.paused || r.done ? '<span class="end-dot"></span>' : '<span class="rec-dot"></span>';
+  return `${dot}<span class="time num ${r.time || r.paused ? '' : 'js-rec'}">${r.time || recClock()}</span>`;
+};
+const nameBtn = r => { const n = nameOf(r); return `<button class="name ${n ? '' : 'ask'}" data-act="open" data-id="${r.id}" data-k="n-${r.id}" aria-expanded="${open === r.id}" title="${n ? esc(n) : 'Назвать встречу'}"><span class="${form === 'row' ? 'clamp1' : 'clamp2'}">${n ? esc(n) : 'Назвать встречу'}</span>${ic('edit')}</button>`; };
+const more = r => `<button class="btn subtle icon small" data-act="more-w" data-id="${r.id}" title="Ещё" aria-label="Ещё">${ic('more')}</button>`;
+const evBtn = (r, e) => `<button data-act="pick" data-id="${r.id}" data-arg="${e.id}" class="${r.ev === e.id && !r.own ? 'on' : ''}"><span class="c2 num">${e.from}</span><span style="min-width:0"><span class="clamp2">${esc(e.topic)}</span><span class="t-caption c2 clamp1" style="display:block">до ${e.to}, ${e.people.map(surname).join(', ')}</span></span>${r.ev === e.id && !r.own ? ic('check', 's14') : '<span></span>'}</button>`;
+const editor = r => {
+  const live = EVENTS.filter(e => e.from <= NOW && e.to > NOW), near = EVENTS.filter(e => !live.includes(e)).sort((a, b) => a.from.localeCompare(b.from));
+  return `<div class="w-edit"><div class="own"><input class="field" id="own" data-id="${r.id}" data-k="own" aria-label="Имя встречи" placeholder="Своё имя" value="${esc(nameOf(r) || '')}" autocomplete="off" spellcheck="false"><button class="btn accent" data-act="save" data-id="${r.id}">Готово</button></div>
+    ${now === 'nocal' ? `<p class="t-caption c2">WinCal не ответил, встреч из календаря нет. Имя можно задать своё.</p>` : `<div class="evs"><h3>Сейчас в календаре</h3>${live.map(e => evBtn(r, e)).join('')}<h3>Рядом по времени</h3>${near.map(e => evBtn(r, e)).join('')}
+      ${r.ev ? `<button class="plain" data-act="none" data-id="${r.id}">${ic('x', 's12')}<span>Этой встречи нет в календаре</span></button>` : ''}</div>`}</div>`;
+};
+const note = r => r.done ? '<div class="w-note t-caption c2">Запись закрыта. Имя ещё можно поправить</div>' : S.end !== null ? `<div class="w-note"><div class="t-caption c2">Созвон закончился, закрою запись через <span class="num js-end">${S.end} с</span></div><div class="progress" style="margin-top:6px"><i class="js-endbar" style="width:${S.end / TAIL * 100}%"></i></div></div>`
+  : now === 'silent' ? `<div class="w-warn">${ic('nosound', 's14')}<span>Звонок молчит 40 секунд</span></div>` : r.paused ? '<div class="w-note t-caption c2">Пауза, звук не пишется</div>' : '';
+const widget = r => `<section class="w" aria-label="Запись встречи">${form === 'row'
+  ? `<div class="w-row" data-drag>${head(r)}${nameBtn(r)}${more(r)}</div>`
+  : `<div class="w-card" data-drag><div class="line">${head(r)}<span class="c2 clamp1">${APPS[r.app || 'room'].name}</span>${more(r)}</div>${nameBtn(r)}</div>`}${note(r)}${open === r.id ? editor(r) : ''}</section>`;
+
+/* ---------- В панели задач ---------- */
+const count = (n, all, cls) => `<span class="tb-count ${cls}"><svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="12"/><circle class="js-arc" cx="14" cy="14" r="12" stroke-dasharray="75.4" stroke-dashoffset="${75.4 * (1 - n / all)}"/></svg><span class="num js-n">${n}</span></span>`;
+const round = (icon, name, act, id) => `<button class="btn subtle icon small" data-act="${act}" data-id="${id}" title="${name}" aria-label="${name}">${ic(icon, 's14')}</button>`;
+const strip = r => {
+  const n = nameOf(r), end = S.end !== null, time = `<span class="num ${r.time || r.paused || r.done ? '' : 'js-rec'}">${r.time || recClock()}</span>`;
+  const low = r.done ? 'Запись закрыта' : end ? 'Созвон закончился' : r.paused ? `<span class="more">Пауза, </span>${time}` : now === 'silent' ? 'Звонок молчит 40 с' : time;
+  return `<section class="t on ${r.paused || r.done ? 'still' : ''}" data-id="${r.id}" aria-label="Запись встречи"><span class="tb-sign">${end ? count(S.end, TAIL, 'end') : recoIcon('rec', 22)}</span>
+    <button class="tb-say name ${n ? '' : 'ask'}" data-act="open" data-id="${r.id}" data-k="n-${r.id}" aria-expanded="${open === r.id}" title="${n ? esc(n) : 'Назвать встречу'}"><span class="tb-top"><span class="clamp1">${n ? esc(n) : 'Назвать встречу'}</span>${ic('edit')}</span><span class="tb-low ${now === 'silent' ? 'warn' : ''}">${low}${ic('edit', 'pen')}</span></button>
+    ${r.done ? '' : end ? round('stop', 'Закрыть запись сейчас', 'stop', r.id) : r.paused ? round('play', 'Возобновить', 'pause-w', r.id) + round('stop', 'Остановить запись', 'stop', r.id) : round('pause', 'Пауза', 'pause-w', r.id)}</section>`;
+};
+const starting = () => `<section class="t on" data-id="a" aria-label="Запись начинается"><span class="tb-sign">${count(lead, LEAD, '')}</span><span class="tb-say"><span class="tb-top">Начинаю запись</span><span class="tb-low">${APPS.room.name}</span></span>${round('x', 'Не записывать этот созвон', 'skip', 'a')}</section>`;
+const waiting = () => `<section class="t" data-id="a"><button class="tb-sign" data-act="say" data-arg="Откроется панель Reco, та же, что у значка в трее" title="Reco ждёт созвон" aria-label="Reco ждёт созвон">${recoIcon('idle', 20)}</button></section>`;
+const taskbar = () => {
+  const apps = Object.keys(APPS), many = Array.from({ length: now === 'tight' ? Math.max(5, Math.floor((innerWidth - 360) / 44) - 1) : 5 }, (_, i) => apps[i % apps.length]);
+  return `<div class="bar11"><div class="slot">${['idle', 'hidden'].includes(now) ? waiting() : now === 'start' ? starting() : recs.map(strip).join('')}</div>
+    <span class="app start"><span class="win"><i></i><i></i><i></i><i></i></span></span>${many.map(a => `<span class="app">${appIco(a)}</span>`).join('')}<span class="clock num">${NOW}<br>23.12.2026</span></div>`;
+};
+/* Место есть до кнопки «Пуск». Не хватает — сначала короче имя, потом остаются время, карандаш и кнопки, в конце один кружок */
+function fitBar() {
+  const slot = $('.slot'); if (!slot) return;
+  const room = $('.bar11 .start').getBoundingClientRect().left - 12, all = $$('.t', slot), each = (room - 6 * (all.length - 1)) / all.length;
+  slot.classList.toggle('tight', each < 200); slot.classList.toggle('tiny', each < 120);
+  for (const e of all) {
+    e.style.maxWidth = Math.min(320, each) + 'px';
+    const w = e.offsetWidth, was = wasWide[e.dataset.id]; wasWide[e.dataset.id] = w;
+    if (was && Math.abs(was - w) > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) e.animate([{ width: was + 'px' }, { width: w + 'px' }], { duration: 280, easing: 'cubic-bezier(0, 0, 0, 1)' });
+  }
+}
+setInterval(() => {
+  if (lead !== null && --lead <= 0) { lead = null; now = 'rec'; S.recFrom = Date.now() - LEAD * 1000; draw(); }
+}, 1000);
+setInterval(() => {
+  const n = lead ?? S.end; if (n === null || !$('.js-n')) return;
+  $$('.js-n').forEach(e => { e.textContent = n; }); $$('.js-arc').forEach(e => { e.style.strokeDashoffset = 75.4 * (1 - n / (lead === null ? TAIL : LEAD)); });
+}, 100);
+async function play() {
+  const mine = ++tour, wait = ms => new Promise(r => setTimeout(r, ms)), go = (c, fn) => { now = c; reset(); fn?.(); draw(); };
+  for (const [c, ms, fn] of [['idle', 1500], ['start', 5200, () => { lead = 5; }], ['rec', 3500], ['paused', 3000], ['rec', 2000], ['ending', 4200, () => { S.end = 5; }], ['idle', 0]]) { if (mine !== tour) return; go(c, fn); await wait(ms); }
+}
+document.addEventListener('contextmenu', ev => {
+  const e = ev.target.closest('.t.on'), r = e && now !== 'start' && rec(e.dataset.id); if (!r || r.done) return; ev.preventDefault();
+  menu(e, [{ icon: r.paused ? 'play' : 'pause', text: r.paused ? 'Возобновить' : 'Пауза', act: 'pause-w', id: r.id }, { icon: 'stop', text: 'Остановить запись', act: 'stop', id: r.id }]);
+});
+
+const rec = id => recs.find(r => r.id === id);
+const change = (r, fn, text) => { const was = { ...r }; fn(r); open = null; if (r.done) shut(); else draw(); toast(text, 'Вернуть', () => { Object.assign(r, was); draw(); }); };
+const saveOwn = r => {
+  const v = $('#own').value.replace(/\s+/g, ' ').trim();
+  if (v === (nameOf(r) || '')) { open = null; return r.done ? shut() : draw(); }
+  change(r, x => { x.own = v || null; }, v ? 'Имя сохранено' : 'Имя снова из календаря');
+};
+const shut = () => { now = 'hidden'; open = null; S.end = null; lead = null; draw(); };
+Object.assign(Acts, {
+  'tour': () => play(),
+  'skip': () => { shut(); toast('Этот созвон не записывается', 'Записать', () => { now = 'rec'; reset(); draw(); }); },
+  'case': el => { tour++; now = el.dataset.arg; reset(); draw(); focusOwn(); },
+  'form': el => { form = el.dataset.arg; draw(); },
+  'open': el => { open = open === el.dataset.id ? null : el.dataset.id; draw(); focusOwn(); },
+  'pick': el => change(rec(el.dataset.id), r => { r.ev = el.dataset.arg; r.own = null; }, 'Имя и участники взяты из календаря'),
+  'none': el => { const r = rec(el.dataset.id); r.ev = null; r.own = null; draw(); focusOwn(); },
+  'save': el => saveOwn(rec(el.dataset.id)),
+  'more-w': el => { const r = rec(el.dataset.id); menu(el, [{ icon: r.paused ? 'play' : 'pause', text: r.paused ? 'Продолжить' : 'Пауза', act: 'pause-w', id: r.id }, { icon: 'stop', text: 'Остановить запись', act: 'stop', id: r.id }, '-', { icon: 'x', text: 'Скрыть до следующей записи', act: 'hide' }]); },
+  'pause-w': el => { const r = rec(el.dataset.id); r.paused = !r.paused; closeFly(); draw(); },
+  'stop': el => {
+    closeFly();
+    /* Отсчёт кончился посреди правки: запись закрыта, а набранное имя остаётся на экране */
+    if (!el && open) { const r = rec(open), typed = $('#own').value; r.time = form === 'bar' ? recClock() : $('.w .time').textContent; r.done = true; draw(); $('#own').value = typed; return; }
+    if (el && recs.length > 1) { recs = recs.filter(r => r.id !== el.dataset.id); open = null; draw(); } else shut(); toast('Запись закрыта, началась расшифровка');
+  },
+  'hide': () => { closeFly(); shut(); },
+});
+const focusOwn = () => { const e = $('#own'); if (e) { e.focus({ preventScroll: true }); e.select(); } };
+document.addEventListener('keydown', ev => {
+  if (ev.target.id === 'own' && ev.key === 'Enter') { ev.preventDefault(); saveOwn(rec(ev.target.dataset.id)); }
+  if (ev.key === 'Escape' && open) { const r = rec(open); open = null; if (r.done) shut(); else draw(); }
+  if (open && ['ArrowDown', 'ArrowUp'].includes(ev.key)) { const all = [$('#own'), ...$$('.evs button')], i = all.indexOf(document.activeElement); if (i >= 0) { ev.preventDefault(); all[Math.max(0, Math.min(all.length - 1, i + (ev.key === 'ArrowDown' ? 1 : -1)))].focus(); } }
+});
+document.addEventListener('pointerdown', ev => {
+  if (!ev.target.closest('[data-drag]') || ev.target.closest('button')) return;
+  const f = $('.float'), b = f.getBoundingClientRect(), dx = ev.clientX - b.left, dy = ev.clientY - b.top;
+  const mv = e => { spot = [Math.max(8, Math.min(innerWidth - b.width - 8, e.clientX - dx)), Math.max(8, Math.min(innerHeight - 48, e.clientY - dy))]; place(); };
+  const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up);
+});
+/* Сначала — вверху по центру окна созвона, дальше — где оставили */
+function place() {
+  const f = $('.float'); if (!f) return;
+  const c = $('.callwin').getBoundingClientRect(), [x, y] = spot || [c.left + (c.width - f.offsetWidth) / 2, c.top + 44];
+  f.style.left = Math.max(8, Math.min(innerWidth - f.offsetWidth - 8, x)) + 'px'; f.style.top = y + 'px';
+}
+const View = {
+  after: () => { place(); fitBar(); }, resize: () => { spot = null; draw(); },
+  render: () => `<div class="${form === 'bar' ? 'screen' : ''}" style="height:100%"><div class="desk"><div class="notes">
+      <section class="sheet"><h2 class="t-strong">Форма</h2><div class="seg">${Object.entries(FORMS).map(([k, t]) => `<button class="btn ${form === k ? 'accent' : ''}" data-act="form" data-arg="${k}">${t}</button>`).join('')}</div>${form === 'bar' ? '<button class="btn" style="margin-top:8px" data-act="tour">Показать весь созвон</button>' : ''}</section>
+      <section class="sheet"><h2 class="t-strong">Ситуация</h2><div class="seg">${Object.entries(CASES).filter(([k]) => form === 'bar' ? k !== 'hidden' : !['idle', 'start', 'tight'].includes(k)).map(([k, t]) => `<button class="btn small ${now === k ? 'accent' : ''}" data-act="case" data-arg="${k}">${t}</button>`).join('')}</div></section>
+    </div>
+    <div class="callwin" aria-hidden="true"><div class="bar">${appIco('room')}Переговорка</div><div class="tiles"><div><span>РЗ</span></div><div><span>ГО</span></div></div><div class="tools"><i class="ic">${g('mic')}</i><i class="ic">${g('video')}</i><i class="ic">${g('screen')}</i></div></div>
+    ${form === 'bar' || ['idle', 'hidden'].includes(now) ? '' : `<div class="float">${recs.map(widget).join('')}</div>`}</div>
+    ${form === 'bar' ? taskbar() + (open ? `<div class="pop w">${editor(rec(open))}</div>` : '') : ''}</div>`,
+};
+draw(); focusOwn();
+</script>
+</body>
+</html>

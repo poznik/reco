@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: направление А, список и встреча в одном окне</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 372px minmax(0, 1fr); }
+  .main.wide { grid-template-columns: 0 minmax(0, 1fr); }
+  .main.wide .side { visibility: hidden; }
+
+  .side { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 12px 8px 16px; min-height: 44px; }
+  .tools .select { flex: 1 1 0; min-width: 0; }
+  .found { padding: 0 16px 6px; }
+  .list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 16px 8px; }
+  .day { position: sticky; top: 0; z-index: 2; display: flex; justify-content: space-between; gap: 12px; padding: 10px 8px 6px; background: var(--mica); }
+  .day b { font-weight: 600; }
+
+  .item { position: relative; border-radius: 4px; }
+  .item:hover { background: var(--subtle-hover); }
+  .item.on { background: var(--selected); }
+  .item.on::before { content: ""; position: absolute; left: 0; top: 14px; width: 3px; height: 16px; border-radius: 2px; background: var(--accent); }
+  .item.sel { background: var(--accent-soft); }
+  .item-main { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; width: 100%; padding: 9px 10px 10px 12px; border: 0; background: none; text-align: left; }
+  .item .check { position: absolute; left: 14px; top: 9px; opacity: 0; }
+  .item:hover .check, .item .check:focus-visible, .selecting .item .check { opacity: 1; }
+  .item:hover .time, .selecting .item .time { visibility: hidden; }
+  .item .sub { display: flex; align-items: center; gap: 6px; margin-top: 3px; color: var(--text-2); font: 12px/16px var(--font-small); }
+  .item .sub .app-ico { width: 16px; height: 16px; border-radius: 4px; } .item .sub .app-ico .ic { font-size: 9px; }
+  .item .state { margin-top: 4px; font: 12px/16px var(--font-small); }
+  .hits { padding: 0 10px 8px 64px; display: grid; gap: 2px; }
+  .hit { border: 0; background: none; text-align: left; padding: 3px 6px; margin: 0 -6px; border-radius: 4px; font: 12px/16px var(--font-small); color: var(--text-2); }
+  .hit:hover { background: var(--subtle-hover); color: var(--text); }
+
+  .detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--layer); border: 1px solid var(--card-stroke); border-width: 1px 0 0 1px; border-radius: 8px 0 0 0; overflow: hidden; }
+  .mhead { flex: none; padding: 16px 20px 14px 24px; display: grid; gap: 8px; }
+  .mhead-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; }
+  .mhead h1 { text-wrap: balance; }
+  .mhead-top > .acts { display: flex; gap: 4px; }
+  .pivot { display: none; padding: 0 12px; border-bottom: 1px solid var(--divider); flex: none; }
+  .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(280px, 5fr) minmax(0, 7fr); border-top: 1px solid var(--divider); }
+  .pane { min-width: 0; min-height: 0; overflow: auto; padding: 16px 24px 32px; }
+  .pane + .pane { border-left: 1px solid var(--divider); }
+  .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin-bottom: 8px; }
+  .pane-head h2 { font: 600 14px/20px var(--font); color: var(--text-2); }
+  .pane.text { padding: 16px 12px 32px; }
+  .pane.text .pane-head { padding: 0 12px; }
+
+  .line { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 0 8px; padding: 7px 12px 8px; border-radius: 4px; cursor: pointer; }
+  .line:hover { background: var(--subtle-hover); }
+  .line.now { background: var(--accent-soft); }
+  .line.flash { background: var(--mark); }
+  .line .at { align-self: start; border: 0; background: none; padding: 0; text-align: left; color: var(--text-3); font: 12px/20px var(--font-small); }
+  .line:hover .at, .line.now .at { color: var(--accent-text); }
+  .line p { line-height: 21px; max-width: 68ch; text-wrap: pretty; }
+  .name-hint { margin: 0 12px 8px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  /* Проигрыватель: управление слева, дорожки по людям справа. Управление стоит сбоку, чтобы не отнимать высоту у расшифровки */
+  .player { flex: none; display: grid; grid-template-columns: 148px minmax(0, 1fr); align-items: center; gap: 16px; padding: 8px 20px 8px 16px; border-top: 1px solid var(--divider); --lane: 19px; --lane-gap: 2px; --lane-names: 204px; }
+  .ctl { display: grid; gap: 2px; justify-items: start; }
+  .ctl .row-flex { gap: 2px; }
+  .ctl > .t-caption { padding-left: 8px; }
+  .lane-names > div { gap: 6px; padding-right: 12px; }
+  .lane-names > div > .ic, .lane-names .heard .ic { color: var(--text-3); }
+  .person { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 4px 8px; margin-bottom: 4px; border: 1px solid var(--card-stroke); border-radius: 4px; background: var(--card); text-align: left; }
+  .person:hover { background: var(--card-solid); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 2px 2px 10px; border-radius: 14px; background: var(--accent-soft); color: var(--text); }
+  .lane-more { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--text-2); border-radius: 3px; white-space: nowrap; }
+  .lane-more:hover { color: var(--text); text-decoration: underline; }
+  .track i { top: 3px; bottom: 3px; }
+  .track i.now { opacity: 1; top: 1px; bottom: 1px; }
+  .track.fold { background: none; }
+  .track .t-caption { position: absolute; left: 8px; line-height: var(--lane); }
+
+  .many { padding: 32px; display: grid; gap: 20px; align-content: start; justify-items: start; overflow: auto; }
+  .many ul { display: grid; gap: 8px; max-width: 640px; }
+
+  .only-narrow { display: none; }
+  @media (max-width: 1179px) {
+    .main:not(.wide) { grid-template-columns: 324px minmax(0, 1fr); }
+    .main:not(.wide) .pivot { display: flex; }
+    .main:not(.wide) .panes { grid-template-columns: minmax(0, 1fr); }
+    .main:not(.wide) .panes.sum .text, .main:not(.wide) .panes.text .sum { display: none; }
+    .main:not(.wide) .pane + .pane { border-left: 0; }
+    .main:not(.wide) .pane-head h2 { visibility: hidden; }
+    .player { grid-template-columns: 128px minmax(0, 1fr); gap: 12px; padding: 8px 16px 8px 12px; --lane-names: 192px; }
+    .player .keep { display: none; }
+  }
+  @media (max-width: 859px) {
+    .main, .main:not(.wide), .main.wide { grid-template-columns: minmax(0, 1fr); }
+    .main.wide .side { visibility: visible; }
+    .main.at-list .detail, .main.at-meeting .side { display: none; }
+    .detail { border-left: 0; border-radius: 0; }
+    .main .pivot { display: flex; }
+    .main .panes { grid-template-columns: minmax(0, 1fr); }
+    .main .panes.sum .text, .main .panes.text .sum { display: none; }
+    .main .pane + .pane { border-left: 0; }
+    .only-narrow { display: inline-flex; }
+    .only-wide { display: none !important; }
+    .mhead { padding: 8px 16px 12px; }
+    .mhead-top { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .mhead-top > .acts { order: -1; margin: 0 -8px; }
+    .mhead-top .only-narrow { margin-right: auto; }
+    .mhead h1 { font-size: 18px; line-height: 24px; text-wrap: pretty; }
+    .pane { padding: 12px 16px 24px; } .pane.text { padding: 12px 4px 24px; }
+    .player { grid-template-columns: 88px minmax(0, 1fr); gap: 8px; padding: 8px 12px 8px 8px; --lane-names: 172px; }
+    .player .skip, .player .total { display: none; }
+    .lane-names > div { font-size: 12px; padding-right: 8px; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="window"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+const row = r => {
+  const m = r.m, on = m.id === S.id && !S.sel.size;
+  return `<div class="item ${on ? 'on' : ''} ${S.sel.has(m.id) ? 'sel' : ''}">
+    <button class="item-main" data-act="open" data-id="${m.id}" data-k="i-${m.id}" ${on ? 'aria-current="true"' : ''}>
+      <span class="time num c2">${m.start}</span>
+      <span style="min-width:0"><span class="clamp2 ${m.topic ? '' : 'c2'}">${hl(topicOf(m), S.q)}</span>
+        <span class="sub">${appIco(m.app)}<span class="clamp1">${hl(peopleShort(m), S.q)}</span>${m.status === 'rec' ? '' : `<span class="num" style="margin-left:auto;white-space:nowrap">${dur(m.min)}</span>`}</span>
+        ${m.status === 'ok' ? '' : `<span class="state" style="display:block">${statusHtml(m)}</span>`}
+      </span></button>
+    <input class="check" type="checkbox" data-act="pick" data-id="${m.id}" ${S.sel.has(m.id) ? 'checked' : ''} aria-label="Выделить: ${esc(topicOf(m))}">
+    ${r.hits.length || r.sum?.length ? `<div class="hits">${r.hits.slice(0, 2).map(h => `<button class="hit" data-act="open" data-id="${m.id}" data-goto="${h.i}"><span class="num">${clock(h.t)}</span> ${esc(spk(m, h.who))}: ${snippet(h.text, S.q)}</button>`).join('')}
+      ${r.hits.length > 2 ? `<span class="t-caption c3">и ещё ${plural(r.hits.length - 2, 'место', 'места', 'мест')} в расшифровке</span>` : ''}
+      ${!r.hits.length ? `<button class="hit" data-act="open" data-id="${m.id}">В итогах: ${snippet(r.sum[0], S.q)}</button>` : ''}</div>` : ''}</div>`;
+};
+
+function side() {
+  const rows = find(), n = S.sel.size;
+  const bar = n ? `<div class="tools"><button class="btn subtle icon" data-act="sel-clear" title="Снять выделение" aria-label="Снять выделение">${ic('x', 's14')}</button><span class="grow t-strong">Выбрано: ${n}</span>
+      <button class="btn subtle icon" data-act="copy" data-arg="sel" title="Копировать итоги" aria-label="Копировать итоги">${ic('copy')}</button>
+      <button class="btn subtle icon" data-act="export" data-arg="sel" title="Экспорт" aria-label="Экспорт">${ic('export')}</button>
+      <button class="btn subtle icon" data-act="retry" data-arg="sel" title="Повторить этап" aria-label="Повторить этап">${ic('refresh')}</button>
+      <button class="btn subtle icon" data-act="del" data-arg="sel" title="Удалить" aria-label="Удалить">${ic('trash')}</button></div>`
+    : `<div class="tools">${appSelect()}${stSelect()}</div>`;
+  const total = rows.reduce((a, r) => a + r.hits.length, 0);
+  return `<aside class="side ${n ? 'selecting' : ''}" aria-label="Записи">${bar}
+    ${S.person ? `<div class="found row-flex wrap" style="gap:4px 8px"><span class="chip">Говорит ${esc(S.person)}<button class="btn subtle icon small" data-act="person" title="Искать у всех" aria-label="Искать у всех">${ic('x', 's12')}</button></span><span class="t-caption c2">${plural(total, 'реплика', 'реплики', 'реплик')}, ${plural(rows.length, 'встреча', 'встречи', 'встреч')}</span></div>` : ''}
+    ${S.q && !S.person && rows.length ? `<div class="found t-caption c2">${plural(rows.length, 'встреча', 'встречи', 'встреч')}${total ? `, ${plural(total, 'совпадение', 'совпадения', 'совпадений')} в разговорах` : ''}</div>` : ''}
+    <div class="list" data-scroll="list">${S.q.trim().length > 1 && !S.person ? voices().filter(v => norm(v.name).includes(norm(S.q.trim()))).slice(0, 2).map(v => `<button class="person" data-act="person" data-arg="${esc(v.name)}">${ic('person', 's14')}<span class="grow">Что говорит ${hl(v.name, S.q)}</span><span class="t-caption c3">${plural(v.n, 'встреча', 'встречи', 'встреч')}</span></button>`).join('') : ''}${rows.length ? byDay(rows).map(d => `<div class="day"><b>${dayTitle(d.date)}</b><span class="t-caption c3" style="align-self:center">${daySum(d)}</span></div>${d.rows.map(row).join('')}`).join('') : nothingFound()}</div></aside>`;
+}
+
+/* Людей в дорожках ещё нет: расшифровка не готова */
+const raw = m => m.status === 'rec' || (m.status === 'work' && (m.work.stage === 'text' || !m.lines.length));
+const LANES = 4;
+function player(m) {
+  const lanes = `<div class="lanes">${raw(m) ? rawLanes(m, 40) : lanesHtml(m, { limit: LANES, axis: false, follow: true })}</div>`;
+  const ctl = m.status === 'rec' ? S.end !== null ? `<span class="t-caption">${statusHtml(m)}</span>` : `<span class="t-caption"><span class="st rec"><span class="rec-dot"></span>Пишется</span></span>`
+    : m.noaudio ? `<span class="t-caption c2" title="Через 14 дней после встречи. Расшифровка и итоги остались">${ic('nosound', 's14')}&ensp;Звук удалён<br>${dayMonth(addDays(m.date, 14))}</span>`
+      : `<div class="row-flex"><button class="btn subtle icon skip" data-act="skip" data-arg="-10" title="На 10 секунд назад" aria-label="На 10 секунд назад">${ic('back10')}</button>${playBtn('accent')}${rateBtn()}</div>
+        <span class="num t-caption"><span class="js-pt">0:00</span> <span class="c2 total">из ${clock(m.min * 60)}</span></span><span class="t-caption c3 keep">Звук до ${audioTill(m)}</span>`;
+  return `<footer class="player"><div class="ctl">${ctl}</div>${lanes}</footer>`;
+}
+
+function transcript(m) {
+  if (raw(m)) return `<div class="empty">${ic('text')}<p>Расшифровка появится, когда закончится обработка.${m.noaudio ? '' : ' Звук уже можно слушать.'}</p></div>`;
+  /* Без имени и в свёрнутых дорожках: тогда назвать можно отсюда. Остальных называют прямо в дорожке */
+  const nameless = S.lanesOpen ? [] : Object.keys(m.speakers).filter(k => !m.speakers[k].name && hiddenLanes(m, LANES).includes(k));
+  return `${m.split ? `<div class="name-hint card"><span>Голоса собеседников не разделены</span><button class="btn small" data-act="split">Разделить</button></div>` : nameless.length ? `<div class="name-hint card"><span>${spk(m, nameless[0])} пока без имени</span><button class="btn small" data-act="who" data-sp="${nameless[0]}">Назвать</button></div>` : ''}
+    ${m.lines.map((l, i) => `<div class="line" data-line="${i}" data-act="line"><button class="at num" data-act="line" title="Слушать с этого места">${clock(l[0])}</button><div>${whoBtn(m, l[1])}<p class="selectable">${hl(l[2], S.q)}</p></div></div>`).join('')}`;
+}
+
+function detail() {
+  const m = cur();
+  if (S.sel.size) {
+    const ms = [...S.sel].map(byId);
+    return `<section class="detail"><div class="many"><h1 class="t-title">${plural(ms.length, 'встреча', 'встречи', 'встреч')}, ${dur(ms.reduce((a, x) => a + x.min, 0))}</h1>
+      <ul>${ms.map(x => `<li><span class="c2 num">${dayMonth(x.date)}, ${x.start}</span>&ensp;${esc(topicOf(x))}</li>`).join('')}</ul>
+      <div class="row-flex wrap"><button class="btn accent" data-act="copy" data-arg="sel">${ic('copy')}Копировать итоги</button><button class="btn" data-act="export" data-arg="sel">${ic('export')}Экспорт…</button><button class="btn" data-act="retry" data-arg="sel">${ic('refresh')}Повторить этап…</button><button class="btn danger" data-act="del" data-arg="sel">${ic('trash')}Удалить</button></div></div></section>`;
+  }
+  if (!m) return `<section class="detail"><div class="empty">${ic('list')}<p>Выбери встречу в списке.</p></div></section>`;
+  const live = m.status === 'rec';
+  return `<section class="detail" aria-label="Встреча">
+    <header class="mhead"><div class="mhead-top"><div>${topicHtml(m)}</div>
+      <div class="acts"><button class="btn subtle icon only-narrow" data-act="back" title="К списку" aria-label="К списку">${ic('back')}</button><button class="btn subtle icon only-wide" data-act="hide-list" title="${S.hideList ? 'Показать список' : 'Скрыть список'}" aria-label="${S.hideList ? 'Показать список' : 'Скрыть список'}">${ic('pane')}</button>${live ? '' : `<button class="btn subtle icon" data-act="copy" title="Копировать итоги" aria-label="Копировать итоги">${ic('copy')}</button><button class="btn subtle icon" data-act="retry" title="Повторить этап с другой моделью" aria-label="Повторить этап">${ic('refresh')}</button><button class="btn subtle icon" data-act="more" title="Ещё" aria-label="Ещё">${ic('more')}</button>`}</div></div>
+      ${metaHtml(m)}${peopleHtml(m)}${swapHtml(m)}${likeHtml(m)}${errHtml(m)}</header>
+    ${live ? `<div style="flex:1;min-height:0;overflow:auto;border-top:1px solid var(--divider)">${recBody(m, false)}</div>` : `
+    <div class="pivot"><button data-act="tab" data-arg="sum" class="${S.tab === 'sum' ? 'on' : ''}">Итоги</button><button data-act="tab" data-arg="text" class="${S.tab === 'text' ? 'on' : ''}">Расшифровка</button></div>
+    <div class="panes ${S.tab}"><div class="pane sum" data-scroll="s-${m.id}"><div class="pane-head"><h2>Итоги</h2>${m.status === 'ok' && !S.editSum ? `<button class="btn subtle small" data-act="sum-edit">${ic('edit', 's14')}Изменить</button>` : ''}</div>${summaryHtml(m)}</div>
+      <div class="pane text" data-scroll="t-${m.id}"><div class="pane-head"><h2>Расшифровка</h2></div>${transcript(m)}</div></div>`}
+    ${player(m)}
+  </section>`;
+}
+
+const View = {
+  searchLeaves: true,
+  render: () => `<header class="titlebar"><div class="tb-left">${recoIcon('idle', 16)}<span class="tb-name">Reco</span></div>${searchBox()}<div class="tb-right">${updBtn()}<a class="btn subtle icon" href="${page('settings.html')}" title="Настройки" aria-label="Настройки">${ic('settings')}</a>${caps()}</div></header>
+    ${S.meetings.length ? `<main class="main at-${S.page} ${S.hideList ? 'wide' : ''}">${side()}${detail()}</main>` : `<main style="flex:1;min-height:0;background:var(--layer);border-top:1px solid var(--card-stroke)">${noMeetings()}</main>`}`,
+  opened() { $(`[data-k="i-${S.id}"]`)?.focus({ preventScroll: true }); },
+};
+document.addEventListener('keydown', ev => {
+  if (!ev.target.classList?.contains('item-main') || !['ArrowDown', 'ArrowUp'].includes(ev.key)) return;
+  ev.preventDefault();
+  const all = $$('.item-main'), n = all[all.indexOf(ev.target) + (ev.key === 'ArrowDown' ? 1 : -1)];
+  if (n) { openMeeting(n.dataset.id); $(`[data-k="i-${n.dataset.id}"]`)?.scrollIntoView({ block: 'nearest' }); }
+});
+draw(); showFirstHit(); $('.item.on')?.scrollIntoView({ block: 'nearest' });
+</script>
+</body>
+</html>

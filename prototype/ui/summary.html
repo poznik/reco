@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: кто готовит итоги, три компоновки</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  #app { height: 100%; display: flex; flex-direction: column; }
+  .strip { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--divider); background: var(--layer-solid); }
+  .strip .grow { min-width: 0; }
+  .main { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
+  .nav { padding: 4px; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+  .content { min-width: 0; min-height: 0; overflow: auto; background: var(--layer); border: 1px solid var(--card-stroke); border-width: 1px 0 0 1px; border-radius: 8px 0 0 0; }
+  .inner { max-width: 860px; padding: 24px 36px 56px; }
+  .inner > h1 { margin-bottom: 4px; } .inner > .note { color: var(--text-2); margin-bottom: 20px; max-width: 72ch; text-wrap: pretty; } .inner > h2 { font: 600 14px/20px var(--font); margin: 28px 0 8px; }
+  .d { color: var(--text-2); font: 12px/16px var(--font-small); text-wrap: pretty; }
+  .ok-t { color: var(--success); } .err-t { color: var(--critical); }
+  .select.full { width: 100%; }
+  .line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; min-height: 64px; padding: 12px 16px; } .line > .ic { width: 20px; text-align: center; font-size: 18px; }
+
+  /* Уровень рассуждений: деления, закрашенные до выбранного */
+  .lvl { display: grid; gap: 6px; min-width: 0; } .lvl .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .steps { display: flex; gap: 3px; border: 0; padding: 0; margin: 0; min-width: 0; }
+  .steps label { position: relative; flex: 1; height: 24px; display: grid; align-items: center; }
+  .steps label::before { content: ""; height: 6px; background: var(--ctl-stroke-b); border-radius: 1px; transition: background .12s, height .12s; }
+  .steps label:first-child::before { border-radius: 3px 1px 1px 3px; } .steps label:last-child::before { border-radius: 1px 3px 3px 1px; }
+  .steps label.on::before { background: var(--accent); } .steps label:hover::before { height: 10px; }
+  .steps input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; } .steps label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
+  .ends { display: flex; justify-content: space-between; color: var(--text-2); font: 12px/16px var(--font-small); margin-top: -4px; }
+
+  /* А. Строки */
+  .rows .line + .line { border-top: 1px solid var(--divider); } .rows .in { padding-left: 52px; grid-template-columns: minmax(0, 1fr) 300px; min-height: 52px; padding-top: 8px; padding-bottom: 8px; } .rows .in > .r { justify-self: end; display: flex; align-items: center; gap: 8px; } .rows .in > .select { width: 100%; }
+  .rows .head { grid-template-columns: auto minmax(0, 1fr) 300px; } .rows .head .select { width: 100%; } .rows + .rows { margin-top: 12px; }
+
+  /* Б. Сводка */
+  .sum + .sum { margin-top: 8px; } .sum .line { min-height: 84px; } .sum .big { font: 600 18px/24px var(--font); } .sum .role { color: var(--text-2); font: 12px/16px var(--font-small); }
+  .edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; padding: 16px 16px 16px 52px; border-top: 1px solid var(--divider); align-items: start; } .edit .fld { display: grid; gap: 6px; } .edit .foot { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* В. Рядом */
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .tile { display: grid; grid-template-rows: auto auto auto auto 1fr; gap: 18px; padding: 16px 20px 14px; border-radius: 8px; min-width: 0; } .tile h3 { font: 600 16px/22px var(--font); } .tile .fld { display: grid; gap: 6px; min-width: 0; }
+  .tile .foot { align-self: end; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 46px; margin: 0 -20px; padding: 12px 20px 0; border-top: 1px solid var(--divider); }
+  .tile.off { grid-template-rows: auto auto 1fr; } .tile .void { place-self: center; text-align: center; max-width: 30ch; color: var(--text-2); }
+  .keyline { display: flex; flex-wrap: wrap; gap: 0 6px; }
+
+  @media (max-width: 859px) {
+    .main { grid-template-columns: minmax(0, 1fr); } .nav { display: none; } .content { border-left: 0; border-radius: 0; } .inner { padding: 16px 16px 40px; }
+    .pair { grid-template-columns: minmax(0, 1fr); }
+    .rows .in { grid-template-columns: minmax(0, 1fr); } .rows .in > .r { justify-self: start; } .rows .head { grid-template-columns: auto minmax(0, 1fr); } .rows .head .select { grid-column: 2; }
+    .edit { grid-template-columns: minmax(0, 1fr); padding-left: 16px; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+const View = (() => {
+const FORMS = { a: 'А. Строки', b: 'Б. Сводка', v: 'В. Рядом' };
+const LEVEL = { none: 'Без рассуждений', low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимальный', ultra: 'Ультра' };
+const six = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], five = six.slice(0, 5);
+const WHO = {
+  codex: { name: 'ChatGPT, подписка', about: 'Через установленный Codex', level: 'low', models: [['GPT-6.3-Astra', six], ['GPT-6.2-Astra', six], ['GPT-6.2-Sol', six], ['GPT-6.1 Terra', six], ['GPT-6-Luna', five]] },
+  claude: { name: 'Claude, подписка', about: 'Через установленный Claude Code', level: 'medium', models: [['Claude Sonnet', five], ['Claude Fable', five], ['Claude Opus', five], ['Claude Haiku', five]] },
+  deepseek: { name: 'DeepSeek, по ключу', key: true, level: 'high', models: [['DeepSeek-V4.1-Flash', ['none', 'low', 'high', 'max']], ['DeepSeek-V4-Pro', ['none', 'low', 'high', 'max']]] },
+  ollama: { name: 'Ollama, на этом ПК', about: 'Текст никуда не отправляется', level: 'none', models: [['qwen3:8b', ['none', 'low']], ['gemma3:12b', []]] },
+};
+const bad = P.get('case') === 'err';
+const C = { v: FORMS[P.get('v')] ? P.get('v') : 'v', open: P.get('case') === 'edit' ? 'main' : null, key: null,
+  main: { who: 'codex', m: 2, l: 'medium', st: 'ok' }, back: { who: 'deepseek', m: 0, l: 'high', st: bad ? 'err' : '' } };
+const ROLE = { main: 'Основной', back: 'Запасной' };
+const about = { main: 'Готовит итоги каждой встречи', back: 'Включится, если основной не ответил' };
+const model = s => WHO[s.who].models[s.m];
+
+const whoSel = (k, cls = 'full') => `<select class="select ${cls}" data-c="${k}.who" aria-label="${ROLE[k]}: сервис">${Object.entries(WHO).map(([i, w]) => `<option value="${i}" ${C[k].who === i ? 'selected' : ''}>${w.name}</option>`).join('')}<option value="" ${C[k].who ? '' : 'selected'}>${k === 'main' ? 'Не готовить' : 'Не нужен'}</option></select>`;
+const modelSel = k => `<select class="select full" data-c="${k}.m" aria-label="${ROLE[k]}: модель">${WHO[C[k].who].models.map(([n], i) => `<option value="${i}" ${C[k].m === i ? 'selected' : ''}>${n}${i ? '' : ', по умолчанию'}</option>`).join('')}</select>`;
+const levels = (k, head = true) => {
+  const s = C[k], all = model(s)[1], at = all.indexOf(s.l), usual = s.l === WHO[s.who].level;
+  if (!all.length) return `<div class="d">Эта модель отвечает без рассуждений</div>`;
+  return `<div class="lvl"><div class="top">${head ? '<span>Рассуждения</span>' : ''}<span class="${head ? 'c2' : ''}">${LEVEL[s.l]}${usual ? ', по умолчанию' : ''}</span></div>
+    <fieldset class="steps" aria-label="${ROLE[k]}: уровень рассуждений">${all.map((l, i) => `<label class="${i <= at ? 'on' : ''}" title="${LEVEL[l]}"><input type="radio" name="${k}-l" value="${l}" data-c="${k}.l" aria-label="${LEVEL[l]}" ${i === at ? 'checked' : ''}></label>`).join('')}</fieldset>
+    <div class="ends"><span>Быстрее</span><span>Глубже</span></div></div>`;
+};
+const state = k => ({ ok: `<span class="row-flex ok-t">${ic('check', 's14')}Отвечает, 1,8 с</span>`, wait: `<span class="row-flex c2">${RING}Проверяю…</span>`, err: `<span class="row-flex err-t">${ic('error', 's14')}Ключ не принят</span>`, '': '<span class="c2">Ещё не проверялся</span>' })[C[k].st];
+const check = k => `<button class="btn" data-act="check" data-arg="${k}" aria-label="Проверить: ${ROLE[k].toLowerCase()}">Проверить</button>`;
+const keyBox = k => `<div class="row-flex"><input class="field" type="password" placeholder="Новый ключ" aria-label="Новый ключ" autocomplete="off"><button class="btn" data-act="key-save">Сохранить</button></div>`;
+const source = k => { const w = WHO[C[k].who]; return !w.key ? `<div class="d">${w.about}</div>` : C.key === k ? keyBox(k) : `<div class="d keyline"><span>Ключ сохранён в Windows</span><button class="link" data-act="key" data-arg="${k}">Заменить</button></div>`; };
+
+const FORM = {
+  a: k => { const s = C[k], w = WHO[s.who]; return `<section class="card rows"><div class="line head">${ic(k === 'main' ? 'page' : 'swap')}<div><div class="t-strong">${ROLE[k]}</div><div class="d">${about[k]}</div></div>${whoSel(k)}</div>
+    ${w ? `<div class="line in"><span>Модель</span>${modelSel(k)}</div><div class="line in"><div>Рассуждения<div class="d">Чем глубже, тем дольше ответ и больше расход</div></div>${levels(k, false)}</div>
+    ${w.key ? `<div class="line in"><span>Ключ</span>${C.key === k ? keyBox(k) : `<div class="r"><span class="c2">Сохранён в Windows</span><button class="btn" data-act="key" data-arg="${k}">Заменить</button></div>`}</div>` : ''}<div class="line in">${state(k)}<div class="r">${check(k)}</div></div>` : ''}</section>`; },
+  b: k => { const s = C[k], w = WHO[s.who], on = C.open === k; return `<section class="card sum"><div class="line">${ic(k === 'main' ? 'page' : 'swap')}<div><div class="role">${ROLE[k]}</div><div class="big">${w ? model(s)[0] : k === 'main' ? 'Итоги не готовятся' : 'Не нужен'}</div>${w ? `<div class="c2">${w.name}${model(s)[1].length ? `. Рассуждения: ${LEVEL[s.l].toLowerCase()}` : ''}</div>` : ''}</div><button class="btn" data-act="open" data-arg="${k}" aria-expanded="${on}">${on ? 'Свернуть' : 'Изменить'}</button></div>
+    ${on ? `<div class="edit"><div class="fld"><span>Сервис</span>${whoSel(k)}${w ? source(k) : ''}</div>${w ? `<div class="fld"><span>Модель</span>${modelSel(k)}</div>${levels(k)}<div class="foot">${state(k)}${check(k)}</div>` : ''}</div>` : ''}</section>`; },
+  v: k => { const s = C[k], w = WHO[s.who], head = `<div><h3>${ROLE[k]}</h3><div class="d">${about[k]}</div></div>`; return w ? `<section class="card tile">${head}<div class="fld"><span>Сервис</span>${whoSel(k)}${source(k)}</div><div class="fld"><span>Модель</span>${modelSel(k)}</div>${levels(k)}<div class="foot">${state(k)}${check(k)}</div></section>`
+    : `<section class="card tile off">${head}<div class="fld"><span>Сервис</span>${whoSel(k)}</div><p class="void">${k === 'main' ? 'Встречи останутся с расшифровкой, без итогов' : 'Не ответит основной — Reco повторит запрос позже'}</p></section>`; },
+};
+const put = (k, part, v) => { const s = C[k]; if (part === 'who') { Object.assign(s, { who: v, m: 0, l: v ? WHO[v].level : '', st: '' }); C.key = null; } else if (part === 'm') { s.m = +v; const all = model(s)[1]; if (!all.includes(s.l)) s.l = all.includes(WHO[s.who].level) ? WHO[s.who].level : all[0]; s.st = ''; } else { s.l = v; s.st = ''; } };
+Object.assign(Acts, {
+  say: () => toast('Шаблон в этом макете не меняется'),
+  form: el => { C.v = el.dataset.arg; C.open = C.v === 'b' ? 'main' : null; draw(); },
+  look: () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'dark' ? 'light' : 'dark'; draw(); },
+  open: el => { C.open = C.open === el.dataset.arg ? null : el.dataset.arg; draw(); },
+  key: el => { C.key = el.dataset.arg; draw(); }, 'key-save': () => { C.key = null; C.back.st = ''; draw(); toast('Ключ сохранён в хранилище учётных данных Windows'); },
+  check: el => { const s = C[el.dataset.arg]; s.st = 'wait'; draw(); setTimeout(() => { s.st = 'ok'; draw(); }, 1100); },
+});
+document.addEventListener('change', ev => { const c = ev.target.dataset.c; if (!c) return; const [k, part] = c.split('.'); put(k, part, ev.target.value); draw(); if (part === 'l') $(`[name="${k}-l"]:checked`)?.focus(); });
+const NAV = [['pc', 'Программы'], ['mic', 'Звук'], ['text', 'Расшифровка и итоги'], ['people', 'Голоса'], ['calendar', 'Календари'], ['disk', 'Хранение'], ['code', 'Хуки'], ['refresh', 'Обновления']];
+return { render: () => `<div class="strip"><div class="row-flex wrap grow">${Object.entries(FORMS).map(([k, n]) => `<button class="btn ${C.v === k ? 'accent' : ''}" data-act="form" data-arg="${k}" aria-pressed="${C.v === k}">${n}</button>`).join('')}</div><button class="btn" data-act="look">Сменить тему</button></div>
+  <main class="main"><nav class="nav" aria-label="Разделы настроек">${NAV.map(([i, t]) => `<div class="nav-item ${t === 'Расшифровка и итоги' ? 'on' : ''}">${ic(i)}<span>${t}</span></div>`).join('')}</nav>
+  <div class="content" data-scroll="sum"><div class="inner"><h1 class="t-title">Итоги</h1><p class="note">Языковая модель читает готовую расшифровку и пишет итоги встречи.</p>
+  ${C.v === 'v' ? `<div class="pair">${FORM.v('main')}${FORM.v('back')}</div>` : FORM[C.v]('main') + FORM[C.v]('back')}
+  <h2>Шаблон</h2><div class="card line">${ic('edit')}<div><div>Что писать в каждом разделе</div><div class="d">Заголовки закреплены: по ним итоги читают другие программы</div></div><button class="btn" data-act="say">Изменить</button></div></div></div></main>` };
+})();
+draw();
+</script>
+</body>
+</html>
