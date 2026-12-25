@@ -734,8 +734,12 @@ public sealed partial class MeetingView
     private Flyout Naming(string who)
     {
         var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        // поле сообщает о тексте, а поиск похожих отвечает и после закрытия карточки: трогать её тогда уже нельзя
+        var shown = 0;
+        flyout.Closed += (_, _) => shown++;
         flyout.Opening += (_, _) => Hub.Safely("имя", () =>
         {
+            var mine = ++shown;
             var data = Data!;
             var voice = data.Voices.Find(v => v.Id == who);
             var body = Ui.Column(12);
@@ -743,6 +747,7 @@ public sealed partial class MeetingView
             var group = who == "them" && !data.Split && Card.People.Count > 1;
             void Set(string name)
             {
+                shown++;
                 flyout.Hide();
                 name = name.Trim();
                 if (name.Length > 0 && (name != voice?.Name || voice.Auto))
@@ -757,6 +762,7 @@ public sealed partial class MeetingView
                 body.Children.Add(Ui.Text("Все собеседники собраны в одной дорожке. Имя получат все их реплики.", color: "text2"));
             }
 
+            var offers = Ui.Column(12);
             void Choice(string title, List<string> people)
             {
                 var choice = Ui.Column(4, Ui.Text(title, 12, "text2"));
@@ -767,7 +773,7 @@ public sealed partial class MeetingView
 
                 if (people.Count > 0)
                 {
-                    body.Children.Add(choice);
+                    offers.Children.Add(choice);
                 }
             }
 
@@ -782,23 +788,46 @@ public sealed partial class MeetingView
             }
 
             var like = Knows && voice is { Name: null } ? voice.Like : null;
-            Choice("Похож по голосу", like is null ? [] : [like]);
-            var pool = Card.People.Where(p => data.Voices.All(v => v.Name != p) && p != data.Me && p != like).Take(12).ToList();
-            Choice("Участники встречи, ещё не узнанные", pool);
-
-            var box = new TextBox { Header = pool.Count > 0 ? "Или другое имя" : "Имя", Text = voice?.Name ?? "", PlaceholderText = "Имя и фамилия" };
-            box.KeyDown += (_, e) =>
+            void Offer(List<string> alike)
             {
-                if (e.Key == VirtualKey.Enter)
-                {
-                    e.Handled = true;
-                    Hub.Safely("имя", () => Set(box.Text));
-                }
-            };
-            body.Children.Add(box);
+                offers.Children.Clear();
+                Choice("Похож по голосу", alike);
+                Choice("Участники встречи, ещё не узнанные", [.. Card.People.Where(p => data.Voices.All(v => v.Name != p) && p != data.Me && !alike.Contains(p)).Take(12)]);
+                offers.Visibility = offers.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            body.Children.Add(offers);
+            Offer(like is null ? [] : [like]);
+            var box = new AutoSuggestBox { Header = offers.Children.Count > 0 ? "Или другое имя" : "Имя", Text = voice?.Name ?? "", PlaceholderText = "Имя и фамилия" };
+            var familiar = list.Named.Union(Card.People).Where(p => p != data.Me).ToList();
             var n = data.Lines.Count(l => l.Who == who);
-            var knows = who != "them" && Knows ? " Reco запомнит голос и подпишет его в других встречах." : "";
-            body.Children.Add(Ui.Text($"Имя поменяется во всей встрече: {Say.Count(n, "реплика", "реплики", "реплик")} и итоги.{knows}", 12, "text2"));
+            var note = Ui.Text("", 12, "text2");
+            void Note()
+            {
+                var old = list.Named.Contains(box.Text.Trim());
+                var knows = who == "them" || !Knows ? "" : old ? " Reco добавит этому человеку ещё один образец голоса." : " Reco запомнит голос и подпишет его в других встречах.";
+                note.Text = $"Имя поменяется во всей встрече: {Say.Count(n, "реплика", "реплики", "реплик")} и итоги.{knows}";
+            }
+
+            Note();
+            box.TextChanged += (_, e) => Hub.Safely("имя", () =>
+            {
+                if (shown != mine)
+                {
+                    return;
+                }
+
+                Note();
+                // выбор из списка и имя, которое стояло с самого начала, список не открывают
+                if (e.Reason != AutoSuggestionBoxTextChangeReason.SuggestionChosen && box.Text != voice?.Name)
+                {
+                    var fit = Say.Like(box.Text, familiar).Take(6).ToList();
+                    box.ItemsSource = fit is [var one] && one == box.Text ? new List<string>() : fit;
+                }
+            });
+            box.QuerySubmitted += (_, e) => Hub.Safely("имя", () => Set(e.ChosenSuggestion as string ?? e.QueryText));
+            body.Children.Add(box);
+            body.Children.Add(note);
             body.Children.Add(Ui.Push("Применить", () => Set(box.Text), look: "accent").With(b => b.HorizontalAlignment = HorizontalAlignment.Stretch));
             if (voice?.Name is { } known)
             {
@@ -806,6 +835,18 @@ public sealed partial class MeetingView
             }
 
             flyout.Content = body;
+            if (Knows && who != "them")
+            {
+                shell.Try(async () =>
+                {
+                    var alike = (await Api.Run("alike", ("id", Id), ("who", who))).Items().Select(p => p.ToString()).ToList();
+                    if (shown == mine && alike.Count > 0 && !(alike.Count == 1 && alike[0] == like))
+                    {
+                        Offer(alike);
+                        box.Header = "Или другое имя";
+                    }
+                });
+            }
         });
         return flyout;
     }

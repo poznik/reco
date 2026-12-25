@@ -31,8 +31,11 @@ const LEAD: f32 = 0.10;
 const SURE_S: f64 = 16.0;
 /// Столько речи нужно, чтобы вообще сравнивать.
 pub const LEAST_S: f64 = 8.0;
-/// Столько свежих отпечатков одного имени сравниваем: больше точности не добавляют.
-const RECENT: usize = 8;
+/// Столько отпечатков одного человека сравниваем. Лишним уходит самый похожий на остальные:
+/// голос в редкой гарнитуре иначе вытеснили бы свежие встречи с обычной.
+const MOST: usize = 8;
+/// Столько похожих людей показываем на выбор.
+const CHOICE: usize = 3;
 
 /// Отпечаток: числа длины 1 и сколько речи за ними.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,12 +135,22 @@ fn known(rooms: &[Room]) -> Known<'_> {
     for v in rooms.iter().flat_map(|r| &r.voices).filter(|v| !v.auto) {
         if let (Some(name), Some(print)) = (&v.name, v.print.as_ref().filter(|p| p.seconds >= LEAST_S)) {
             let list = all.entry(name).or_default();
-            if list.len() < RECENT {
-                list.push(print);
+            list.push(print);
+            if list.len() > MOST {
+                list.remove(spare(list));
             }
         }
     }
     all
+}
+
+/// Лишний отпечаток: из двух самых похожих тот, за которым мало речи, иначе тот, что старше.
+fn spare(list: &[&Print]) -> usize {
+    let pairs = (0..list.len()).flat_map(|a| (a + 1..list.len()).map(move |b| (a, b)));
+    let like = |&(a, b): &(usize, usize)| list[a].like(list[b]);
+    let (new, old) = pairs.max_by(|a, b| like(a).total_cmp(&like(b))).expect("отпечатков больше одного");
+    let enough = |n: usize| list[n].seconds >= SURE_S;
+    if enough(old) && !enough(new) { new } else { old }
 }
 
 /// Что решили о голосе.
@@ -155,7 +168,8 @@ struct Guess<'a> {
     second: f32,
 }
 
-fn guess<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Guess<'a> {
+/// На кого похож голос: похожесть, сколько речи за лучшим отпечатком и имя. Сначала самые похожие.
+fn ranked<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Vec<(f32, f64, &'a str)> {
     let refused = |name: &str| not.as_array().into_iter().flatten().any(|n| n == name);
     let mut all: Vec<(f32, f64, &str)> = Vec::new();
     for (name, prints) in known.iter().filter(|(name, _)| !refused(name)) {
@@ -163,6 +177,11 @@ fn guess<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Guess<'a> {
         all.extend(best.map(|(like, seconds)| (like, seconds, *name)));
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all
+}
+
+fn guess<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Guess<'a> {
+    let all = ranked(print, known, not);
     let second = all.get(1).map_or(0.0, |a| a.0);
     let Some(&(best, seconds, name)) = all.first().filter(|_| print.seconds >= LEAST_S) else {
         return Guess { verdict: Verdict::Stranger, name: None, best: all.first().map_or(0.0, |a| a.0), second };
@@ -325,12 +344,12 @@ pub fn refuse(folder: &Path, voice: &str, name: &str, on: bool) -> io::Result<()
     keep(folder, "not", if not.is_empty() { Value::Null } else { not.into() })
 }
 
-/// Люди, которых Reco узнаёт: имя, сколько встреч, когда последняя и фраза, чтобы послушать.
+/// Люди, которых Reco узнаёт: имя, сколько встреч и отпечатков, когда последняя и фраза, чтобы послушать.
 pub fn list(root: &Path) -> Vec<Value> {
     let rooms = rooms(root);
     let known = known(&rooms);
     let mut out: Vec<Value> = Vec::new();
-    for name in known.keys() {
+    for (name, prints) in &known {
         let own = |r: &&Room| r.voices.iter().any(|v| v.name.as_deref() == Some(name));
         let theirs: Vec<&Room> = rooms.iter().filter(own).collect();
         // образец — из встречи, где имя поставил человек
@@ -340,12 +359,25 @@ pub fn list(root: &Path) -> Vec<Value> {
             folder.join(stages::TRACKS[1]).is_file().then(|| phrase(&folder, &voice.n)).flatten()
         });
         out.push(
-            json!({ "name": name, "meetings": theirs.len(), "last": theirs.first().map(|r| &r.id), "sample": sample }),
+            json!({ "name": name, "meetings": theirs.len(), "last": theirs.first().map(|r| &r.id), "sample": sample,
+                "prints": prints.len() }),
         );
     }
     let last = |v: &Value| v["last"].as_str().unwrap_or_default().to_owned();
     out.sort_by_key(|v| Reverse(last(v)));
     out
+}
+
+/// На кого похож голос встречи, кроме имени, которое у него уже есть: выбор для человека.
+/// Два имени рядом бывают, когда один голос по ошибке назван двумя людьми.
+pub fn alike(root: &Path, id: &str, voice: &str) -> Vec<String> {
+    let rooms = rooms(root);
+    let Some(room) = rooms.iter().find(|r| r.id == id) else { return Vec::new() };
+    let Some(voice) = room.voices.iter().find(|v| v.n == voice) else { return Vec::new() };
+    let Some(print) = voice.print.as_ref().filter(|p| p.seconds >= LEAST_S) else { return Vec::new() };
+    let all = ranked(print, &known(&rooms), &room.not[&voice.n]);
+    let others = all.iter().filter(|a| a.0 >= ASK && Some(a.2) != voice.name.as_deref());
+    others.take(CHOICE).map(|a| a.2.to_owned()).collect()
 }
 
 /// Самая длинная фраза голоса, пока молчат остальные.
@@ -588,6 +620,50 @@ mod tests {
         keep(&old, "like", json!({ "1": "Анна" })).unwrap();
         hush(&h.0).unwrap();
         assert!(stages::state(&old)["like"].is_null());
+    }
+
+    #[test]
+    fn у_человека_несколько_отпечатков_и_редкий_не_теряется() {
+        let h = Home::new("several");
+        // та же Анна в другой гарнитуре: на обычную похожа слабо
+        let rare = h.meeting("2026.12.01-1000", &[(MAYBE, 60.0)]);
+        library::set_name(&rare, "1", Some("Анна")).unwrap();
+        for day in 2..=2 + MOST {
+            let id = format!("2026.12.{day:02}-1000");
+            library::set_name(&h.meeting(&id, &[(ANNA, 60.0)]), "1", Some("Анна")).unwrap();
+        }
+        h.meeting("2026.12.24-1000", &[(MAYBE, 40.0)]);
+        h.meeting("2026.12.25-1000", &[(ANNA, 40.0)]);
+        h.look();
+        assert_eq!((h.names("2026.12.24-1000"), h.names("2026.12.25-1000")), (some(&["Анна*"]), some(&["Анна*"])));
+        assert_eq!(list(&h.0)[0]["prints"], MOST);
+        // из двух одинаковых уходит тот, за которым мало речи, иначе старый
+        let print = |v: &[f32], seconds| Print { seconds, v: unit(full(v)).unwrap() };
+        let (short, long, other) = (print(ANNA, 9.0), print(ANNA, 60.0), print(VERA, 60.0));
+        assert_eq!((spare(&[&short, &other, &long]), spare(&[&long, &other, &long])), (0, 2));
+    }
+
+    #[test]
+    fn похожих_на_выбор_несколько() {
+        let h = Home::new("alike");
+        // один голос назван двумя людьми: сам Reco не решает, а человеку показывает обоих
+        for (id, name) in [("2026.12.20-1000", "Анна"), ("2026.12.21-1000", "Вера")] {
+            library::set_name(&h.meeting(id, &[(ANNA, 60.0)]), "1", Some(name)).unwrap();
+        }
+        let new = h.meeting("2026.12.24-1000", &[(NEAR, 60.0), (VERA, 60.0)]);
+        h.look();
+        assert_eq!(h.names("2026.12.24-1000"), some(&["", ""]));
+        let mut both = alike(&h.0, "2026.12.24-1000", "1");
+        both.sort();
+        assert_eq!(both, ["Анна", "Вера"]);
+        assert!(alike(&h.0, "2026.12.24-1000", "2").is_empty() && alike(&h.0, "нет такой", "1").is_empty());
+        assert_eq!(alike(&h.0, "2026.12.20-1000", "1"), ["Вера"], "своё имя не предлагаем");
+        refuse(&new, "1", "Вера", true).unwrap();
+        assert_eq!(alike(&h.0, "2026.12.24-1000", "1"), ["Анна"]);
+        // ошибку исправили: дальше Reco подписывает сам
+        library::set_name(&h.0.join("2026.12.21-1000"), "1", Some("Анна")).unwrap();
+        h.look();
+        assert_eq!(h.names("2026.12.24-1000"), some(&["Анна*", ""]));
     }
 
     #[test]

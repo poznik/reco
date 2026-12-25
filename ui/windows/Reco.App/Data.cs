@@ -159,6 +159,20 @@ public static class Say
     /// <summary>Как в поиске ядра: регистр и «ё» не важны. Длина строки не меняется.</summary>
     public static string Fold(string s) => s.ToLowerInvariant().Replace('ё', 'е');
 
+    /// <summary>Буквы латиницей: программы созвонов пишут одних и тех же людей то так, то так.</summary>
+    private static string Latin(string s) => string.Concat(Fold(s).Select(c => c is >= 'а' and <= 'я' ? Letters[c - 'а'] : c.ToString()));
+
+    private static readonly string[] Letters =
+        ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"];
+
+    /// <summary>Имена, где любое слово начинается с набранного, русскими или латинскими буквами. Порядок слов не важен.</summary>
+    public static List<string> Like(string typed, IEnumerable<string> names)
+    {
+        static string[] Words(string s) => Latin(s).Split([' ', ',', '.'], StringSplitOptions.RemoveEmptyEntries);
+        var parts = Words(typed);
+        return parts.Length == 0 ? [] : [.. names.Where(n => Words(n) is var own && parts.All(p => own.Any(w => w.StartsWith(p, StringComparison.Ordinal))))];
+    }
+
     /// <summary>Отрывок вокруг найденного.</summary>
     public static string Around(string text, string query, int around = 46)
     {

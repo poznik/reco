@@ -384,7 +384,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "reco"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reco-core",
  "reco-engine",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "reco-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ogg",
  "opusic-sys",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "reco-engine"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reco-core",
  "reco-win",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "reco-ffi"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reco-core",
  "reco-win",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "reco-probe"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reco-core",
  "reco-engine",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "reco-win"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "windows",
  "windows-core",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "reco-worker"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reco-core",
  "reco-win",

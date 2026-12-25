@@ -13,7 +13,7 @@ use reco_core::journal::{self, Value, json};
 use reco_core::opus_file::Contents;
 use reco_core::settings::Settings;
 use reco_core::stages::TRACKS;
-use reco_core::{library, models, summary};
+use reco_core::{library, models, people, summary};
 use reco_win::system::{Com, Local, free_mb};
 use reco_win::{pipe, registry, secrets, sessions, shell, tray};
 
@@ -76,6 +76,7 @@ fn obey(q: &Value) -> Answer {
             None => library::search(&w.root(), need("q")?),
         }
         .into()),
+        "alike" => Ok(json!(people::alike(&w.root(), need("id")?, need("who")?))),
         "export" => {
             let on = |key: &str| q[key].as_bool().unwrap_or(false);
             library::export(&w.root(), need("id")?, on("summary"), on("transcript"), on("markdown"))

@@ -292,7 +292,7 @@ public sealed partial class SettingsPage
                 Known(place);
             }));
         })).Named($"Забыть голос: {name}");
-        return new Setting(Ui.Icon(Glyph.Person, 18), name, $"{Say.Count((int)p.Num("meetings"), "встреча", "встречи", "встреч")}{last}", Ui.Row(4, hear, forget), card: false) { Folds = false };
+        return new Setting(Ui.Icon(Glyph.Person, 18), name, $"{Say.Count((int)p.Num("meetings"), "встреча", "встречи", "встреч")}{last}, {Say.Count((int)p.Num("prints"), "образец", "образца", "образцов")} голоса", Ui.Row(4, hear, forget), card: false) { Folds = false };
     }
 
     private void Hear(string name, JsonNode sample)

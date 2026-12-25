@@ -62,6 +62,9 @@ public sealed class Records : IPage
 
     public FrameworkElement Middle => search;
 
+    /// <summary>Кого уже называли в любой встрече, сначала частые.</summary>
+    public List<string> Named => [.. cards.SelectMany(c => c.Speakers).GroupBy(n => n).OrderByDescending(g => g.Count()).Select(g => g.Key)];
+
     public Records(Shell shell, string? open = null)
     {
         this.shell = shell;

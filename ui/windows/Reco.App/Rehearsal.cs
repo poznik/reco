@@ -426,7 +426,7 @@ public sealed class Rehearsal(string script)
 
     private static UIElement? Seek(IEnumerable<UIElement> all, string name, int at)
     {
-        var fit = all.Where(e => Kind(e) is AutomationControlType.Button or AutomationControlType.MenuItem or AutomationControlType.CheckBox or AutomationControlType.RadioButton or AutomationControlType.ComboBox && (Name(e) == name || (name.EndsWith('*') && Name(e).StartsWith(name[..^1], StringComparison.Ordinal)))).ToList();
+        var fit = all.Where(e => Kind(e) is AutomationControlType.Button or AutomationControlType.MenuItem or AutomationControlType.CheckBox or AutomationControlType.RadioButton or AutomationControlType.ComboBox or AutomationControlType.ListItem && (Name(e) == name || (name.EndsWith('*') && Name(e).StartsWith(name[..^1], StringComparison.Ordinal)))).ToList();
         return fit.ElementAtOrDefault(at < 0 ? fit.Count + at : at);
     }
 
