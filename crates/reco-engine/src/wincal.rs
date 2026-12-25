@@ -17,6 +17,9 @@ const LIMIT: Duration = Duration::from_secs(5);
 pub fn events(from: u64, to: u64) -> Option<(Vec<Event>, bool)> {
     let started = Instant::now();
     let answer = ask(&json!({ "get": "events", "from": from, "to": to }));
+    let answer = answer.and_then(|a| {
+        if a["events"].is_array() { Ok(a) } else { Err("в ответе WinCal нет встреч".into()) }
+    });
     let events = answer.as_ref().ok().and_then(|a| a["events"].as_array());
     let events: Option<Vec<Event>> = events.map(|list| list.iter().filter_map(Event::read).collect());
     let missing = answer.as_ref().ok().and_then(|a| a["missing"].as_array()).map_or(0, Vec::len);

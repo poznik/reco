@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use reco_core::files;
 use reco_core::journal::{self, Value, json};
 use reco_core::models::{self, Model};
 use reco_win::system::free_mb;
@@ -75,8 +76,8 @@ fn make(model: &Model, from: &Path, dir: &Path) -> Res<()> {
         fs::remove_file(&part)?;
         return Err(Fault::fatal("model", format!("{}: собралось {bytes} байт вместо {}", model.name, model.bytes)));
     }
-    fs::rename(&part, &to)?;
-    fs::remove_file(from)?;
+    files::replace(&part, &to)?;
+    files::remove(from)?;
     Ok(())
 }
 
@@ -167,7 +168,7 @@ pub fn pull(file: &Wanted, open: &mut dyn FnMut(u64) -> Res<Answer>, tick: &mut 
         fs::remove_file(&part)?;
         return Err(Fault::again("sum", format!("{}: скачанный файл испорчен, качаю заново", file.name)));
     }
-    fs::rename(&part, file.to)?;
+    files::replace(&part, file.to)?;
     Ok(resumed)
 }
 

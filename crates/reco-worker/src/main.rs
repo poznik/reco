@@ -81,7 +81,7 @@ pub fn save(folder: &Path, name: &str, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(temp, folder.join(name))
+    reco_core::files::replace(&temp, &folder.join(name))
 }
 
 fn text_of(v: &Value) -> Option<String> {

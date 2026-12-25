@@ -105,6 +105,13 @@ class Rules(unittest.TestCase):
         back = (40, "capture.packets", {"track": "output", "coming": True, "at_ms": 1})
         self.assertEqual(self.found(*self.call(quiet, (40, "capture.gap", gap), back)), [])
 
+    def test_дыры_закрыты_звуком_устройства(self):
+        gap = (40, "capture.gap", {"track": "app", "at_ms": 1, "filled_ms": 5_000, "dropped_ms": 0})
+        self.one(self.found(*self.call(gap)), "потеряно 5.0 с дорожки app")
+        end = ended()
+        end["details"]["call"]["patched_ms"] = 4_200
+        self.one(self.found(*self.call(gap, end=end)), "К СВЕДЕНИЮ")
+
     def test_дорожка_пуста_а_программа_звучит(self):
         self.one(self.found(*self.call(*[(s, "call.levels", level(None)) for s in (20, 30, 40)])), "30 с программа звучала")
         self.assertEqual(self.found(*self.call((20, "call.levels", level(None)), (30, "call.levels", level(-20.0)))), [])
@@ -208,6 +215,13 @@ class Rules(unittest.TestCase):
         self.one(self.found(*marks(.4)), "СБОЙ утечка: в ожидании память выросла на 7.6 МБ за 3.2 ч")
         self.assertEqual(self.found(*marks(.05)), [])
         self.assertIn("отметок: 6", " ".join(self.found(*marks(1))))
+
+    def test_тишина_в_журнале(self):
+        mark = {"cpu_ms": 0, "calls": 0, "in_ram_mb": 2, "private_mb": 3}
+        later = (20_000, "device.defaults", {"mic": "a", "output": "b"})
+        self.one(self.found((1, "app.alive", mark), later), "СТРАННО в журнале тишина 333 минут")
+        # версия 0.1.9 отметок в обычный журнал не писала: о тишине и об утечках судить не по чему
+        self.one(self.found((1, "device.defaults", {"mic": "a", "output": "c"}), later), "К СВЕДЕНИЮ отметок «жив» в журнале нет")
 
     def test_связь_с_окном(self):
         lost = {"text": "канал закрыт"}

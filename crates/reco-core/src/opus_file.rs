@@ -17,6 +17,8 @@ const PAGE_FRAMES: u32 = 50; // страница в секунду
 const SYNC_PAGES: u32 = 2; // на диск раз в 2 секунды
 /// Отметки времени в Ogg Opus всегда считаются на 48 кГц.
 const GRANULE: u64 = 48_000 / RATE as u64;
+/// Длиннее страница не бывает: 255 кадров по 120 мс, в отсчётах.
+const LONGEST_PAGE: u64 = 255 * RATE as u64 * 120 / 1000;
 /// Бит в секунду: обычное качество, около 15 МБ за час дорожки, и высокое.
 pub const NORMAL: i32 = 32_000;
 pub const HIGH: i32 = 64_000;
@@ -543,7 +545,7 @@ pub struct Contents {
 impl Contents {
     pub fn read(path: &Path) -> io::Result<Self> {
         let mut file = BufReader::with_capacity(64 * 1024, File::open(path)?);
-        let (mut pages, mut pre_skip, mut at, mut n) = (Vec::new(), 0, 0, 0);
+        let (mut pages, mut pre_skip, mut at, mut n, mut torn) = (Vec::new(), 0, 0, 0, 0);
         loop {
             let mut head = [0u8; 27];
             if file.read_exact(&mut head).is_err() || &head[..4] != b"OggS" {
@@ -564,9 +566,13 @@ impl Contents {
                 file.seek_relative(i64::from(body))?;
             }
             let granule = u64::from_le_bytes(head[6..14].try_into().expect("8 байт"));
-            // первые две страницы — заголовки
-            if n >= 2 && granule != u64::MAX {
-                pages.push(Page { at, end: granule / GRANULE, bytes: body });
+            // первые две страницы — заголовки. Отметка назад или слишком далеко вперёд испорчена:
+            // по ней не найти место, остальные страницы читаются
+            let (end, before) = (granule / GRANULE, pages.last().map_or(0, |p: &Page| p.end));
+            torn += 1;
+            if n >= 2 && granule != u64::MAX && (before..=before + torn * LONGEST_PAGE).contains(&end) {
+                pages.push(Page { at, end, bytes: body });
+                torn = 0;
             }
             at += 27 + sizes.len() as u64 + u64::from(body);
             n += 1;

@@ -31,7 +31,7 @@ public sealed class Records : IPage
     private readonly Border detail;
     private readonly Border empty = new() { Background = Paint.Of("layer") };
     private readonly AutoSuggestBox search;
-    private readonly DispatcherQueueTimer typing;
+    private readonly Beat typing;
     private readonly Dictionary<string, Row> rows = [];
     private readonly HashSet<string> hidden = [];
     private List<Card> cards = [];
@@ -71,17 +71,14 @@ public sealed class Records : IPage
             PlaceholderText = Anyone, QueryIcon = Ui.Icon(Glyph.Search, 14, "text2"), MinWidth = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         }.Named("Поиск по записям");
-        typing = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        typing.IsRepeating = false;
-        typing.Interval = TimeSpan.FromMilliseconds(180);
-        typing.Tick += (_, _) => Hub.Safely("поиск", () =>
+        typing = new Beat(180, () => Hub.Safely("поиск", () =>
         {
             // поле сообщает о тексте и после закрытия окна, читать его тогда уже нельзя
             if (!left)
             {
                 Find(search.Text);
             }
-        });
+        }), once: true);
         search.TextChanged += (_, _) => typing.Start();
         search.QuerySubmitted += (_, _) => Find(search.Text);
 
@@ -131,7 +128,7 @@ public sealed class Records : IPage
     public void Close()
     {
         left = true;
-        typing.Stop();
+        typing.Drop();
         Hub.Moved -= Reload;
         Hub.Ticked -= Tick;
         Hub.Learned -= Learned;
@@ -205,22 +202,19 @@ public sealed class Records : IPage
         var n = ++asked;
         try
         {
-            var fresh = await Api.Run("list");
-            var text = fresh!.ToJsonString();
-            if (left || n != asked || text == listText)
+            // тысячи встреч с холодного диска читаются секунды, поэтому свежие показываем сразу
+            if (listText is null && cards.Count == 0)
             {
-                return;
+                var newest = await Api.Run("list", ("first", First));
+                var more = newest.Items().Count() == First;
+                await Take(newest!, n, more);
+                if (!more)
+                {
+                    return;
+                }
             }
 
-            listText = text;
-            cards = [.. fresh.Items().Select(Card.Read)];
-            if (Query.Length > 0 || Person is not null)
-            {
-                await Look();
-            }
-
-            Fill();
-            Tools();
+            await Take((await Api.Run("list"))!, n, more: false);
         }
         catch (RecoException e)
         {
@@ -230,6 +224,30 @@ public sealed class Records : IPage
         {
             Hub.Fault("список", e);
         }
+    }
+
+    private const int First = 60;
+
+    /// <summary>Пока показаны только свежие встречи, а остальные ещё читаются.</summary>
+    private bool part;
+
+    private async Task Take(JsonNode fresh, int n, bool more)
+    {
+        var text = fresh.ToJsonString();
+        if (left || n != asked || (text == listText && part == more))
+        {
+            return;
+        }
+
+        (listText, part) = (text, more);
+        cards = [.. fresh.Items().Select(Card.Read)];
+        if (Query.Length > 0 || Person is not null)
+        {
+            await Look();
+        }
+
+        Fill();
+        Tools();
     }
 
     private const string Anyone = "Тема, участник или слова из разговора";
@@ -384,6 +402,12 @@ public sealed class Records : IPage
             var id = wanted;
             wanted = null;
             Open(id);
+            return;
+        }
+
+        if (wanted is not null && part)
+        {
+            // нужная встреча старая и ещё не прочитана
             return;
         }
 
@@ -967,6 +991,8 @@ public sealed class Status
         {
             Look.Recording => $"Пишется {Say.Clock(Call(c.Id).Num("seconds"))}",
             Look.Working => Stage(),
+            // во время созвона Reco не расшифровывает, а итоги готовит
+            Look.Waiting when (!c.Text || c.Again == "text") && Hub.State.List("calls").Any() => "Начну после созвона",
             Look.Waiting => c.Text ? "Ждёт итогов" : "Ждёт расшифровки",
             Look.Later => c.Trouble.Str("kind") == "offline" ? "Итоги ждут сеть" : $"{(summary ? "Итоги" : "Расшифровка")}: повторю в {Say.At(c.Trouble.Num("next"))}",
             Look.Broken => summary ? "Итоги не готовы" : "Не расшифрована",

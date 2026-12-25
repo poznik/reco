@@ -99,7 +99,7 @@ public sealed partial class SettingsPage : IPage
     private readonly Border pick = new() { Padding = new Thickness(16, 4, 16, 12), Visibility = Visibility.Collapsed };
     private readonly ScrollViewer scroll = new() { HorizontalScrollMode = ScrollMode.Disabled };
     private readonly Border content;
-    private readonly DispatcherQueueTimer watch;
+    private readonly Beat watch;
     private readonly Dictionary<string, Checked> checks = [];
     private readonly List<Action> live = [];
     private StackPanel body = new();
@@ -136,15 +136,13 @@ public sealed partial class SettingsPage : IPage
         view.Children.Add(pick);
         view.Children.Add(content);
         view.SizeChanged += (_, _) => Hub.Safely("настройки", Fit);
-        watch = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        watch.Interval = TimeSpan.FromMilliseconds(100);
-        watch.Tick += (_, _) => Hub.Safely("настройки", () =>
+        watch = new Beat(100, () => Hub.Safely("настройки", () =>
         {
             foreach (var act in live)
             {
                 act();
             }
-        });
+        }));
         Go(Section);
         toSummary = section == "summary";
     }
@@ -165,7 +163,7 @@ public sealed partial class SettingsPage : IPage
         // проверка звука могла ещё играть
         left = true;
         Hub.Ticked -= Learn;
-        watch.Stop();
+        watch.Drop();
         Api.Call("close");
     }
 
@@ -1050,7 +1048,7 @@ public sealed partial class SettingsPage : IPage
 
     private async Task TryHook(string name, string run)
     {
-        var all = (await Api.Run("list")).Items().Select(Card.Read).Where(c => !c.Recording).Take(8).ToList();
+        var all = (await Api.Run("list", ("first", 30))).Items().Select(Card.Read).Where(c => !c.Recording).Take(8).ToList();
         if (all.Count == 0)
         {
             shell.Toast("Проверять не на чем: встреч ещё нет");

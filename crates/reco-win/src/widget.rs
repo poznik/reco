@@ -298,6 +298,8 @@ pub struct Widget {
     hints: RefCell<Vec<(RECT, Vec<u16>)>>,
     looked: RefCell<(Vec<&'static str>, &'static str)>,
     frame_ms: Cell<u32>,
+    /// Последнее рисование удалось. Если нет, следующая сверка повторит его.
+    drawn: Cell<bool>,
     hooks: Vec<HWINEVENTHOOK>,
 }
 
@@ -730,6 +732,7 @@ impl Widget {
                 hints: RefCell::default(),
                 looked: RefCell::default(),
                 frame_ms: Cell::new(0),
+                drawn: Cell::new(false),
                 hooks: stand.bar.map(watch).unwrap_or_default(),
             });
             widget.name();
@@ -758,7 +761,7 @@ impl Widget {
         if *self.rows.borrow() != rows {
             self.rows.replace(rows);
             self.name();
-        } else if same {
+        } else if same && self.drawn.get() {
             self.pace();
             return;
         }
@@ -788,10 +791,10 @@ impl Widget {
             self.frames(0);
             return;
         }
-        // не вышло сейчас — нарисуется на следующей сверке
-        let _ = self.compose();
+        let composed = self.compose();
+        self.drawn.set(composed.is_ok());
         let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
-        let moving = self.wide.borrow().iter().any(Wide::moving);
+        let moving = composed.unwrap_or(false);
         let counting = self.rows.borrow().iter().any(|r| r.sign.left().is_some());
         self.frames(match (moving, counting) {
             (true, _) => 15,
@@ -814,7 +817,9 @@ impl Widget {
         }
     }
 
-    fn compose(&self) -> Result<()> {
+    /// Рисует кадр. Возвращает, нужен ли следующий: ширина ещё меняется. Спрашивать об этом после рисования
+    /// нельзя: движение успеет кончиться, и последнего кадра не будет.
+    fn compose(&self) -> Result<bool> {
         let (stand, rows) = (self.stand.get(), self.rows.borrow());
         let scale = stand.scale;
         let px = |v: f32| (v * scale).round() as i32;
@@ -826,6 +831,7 @@ impl Widget {
         let size = Size::of(each as f32 / scale);
 
         let mut widths = Vec::new();
+        let moving;
         {
             let mut wide = self.wide.borrow_mut();
             wide.truncate(rows.len());
@@ -840,8 +846,10 @@ impl Widget {
                     Some(was) if was.to != to => wide[n] = still,
                     Some(_) => {}
                 }
-                widths.push(wide[n].now().round() as i32);
             }
+            // сначала «движется ли», потом ширина: иначе кадр без движения вышел бы чуть у́же нужного
+            moving = wide.iter().any(Wide::moving);
+            widths.extend(wide.iter().map(|w| w.now().round() as i32));
         }
 
         let whole = SIZE { cx: widths.iter().sum::<i32>() + gap * (count - 1), cy: high };
@@ -882,7 +890,7 @@ impl Widget {
         }
         self.spots.replace(spots);
         self.pills.replace(pills);
-        if !self.wide.borrow().iter().any(Wide::moving) {
+        if !moving {
             self.set_hints(hints);
             let now = (rows.iter().map(|r| r.sign.word()).collect::<Vec<_>>(), size.word());
             if *self.looked.borrow() != now {
@@ -890,7 +898,7 @@ impl Widget {
                 self.looked.replace(now);
             }
         }
-        Ok(())
+        Ok(moving)
     }
 
     /// Рисует одну запись и говорит, что в ней нажимается.
@@ -1190,4 +1198,78 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
         _ => return default(),
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Запись то идёт, то нет. Помнит, что виджет показал последним.
+    #[derive(Default)]
+    struct Mock {
+        rec: Cell<bool>,
+        seen: RefCell<Vec<String>>,
+    }
+
+    impl Owner for Mock {
+        fn rows(&self) -> Vec<Row> {
+            let rec = self.rec.get();
+            vec![Row {
+                id: u32::from(rec),
+                sign: if rec { Sign::Rec } else { Sign::Wait },
+                name: rec.then(|| "Планёрка".into()),
+                editable: rec,
+                low: "0:12".into(),
+                short: "0:12".into(),
+                warn: false,
+                buttons: if rec { &[Button::Pause, Button::Stop] } else { &[] },
+            }]
+        }
+        fn sign(&self, _: bool, size: u32, _: bool) -> Vec<u8> {
+            vec![0; (size * size * 4) as usize]
+        }
+        fn open(&self, _: (i32, i32)) {}
+        fn rename(&self, _: u32, _: (i32, i32, i32, i32)) {}
+        fn press(&self, _: u32, _: Button) {}
+        fn menu(&self, _: u32) -> Vec<Item> {
+            Vec::new()
+        }
+        fn pick(&self, _: u32) {}
+        fn shown(&self, _: bool, _: &str) {}
+        fn looked(&self, signs: &[&str], _: &str, _: i32) {
+            self.seen.replace(signs.iter().map(|s| (*s).to_owned()).collect());
+        }
+    }
+
+    /// Последний кадр движения нарисован всегда, иначе виджет остаётся с прошлыми подсказками и кнопками.
+    /// Окна стоят за краем экрана, их много сразу, чтобы поймать редкий миг.
+    #[test]
+    fn последний_кадр_не_теряется() {
+        let one = || {
+            let mock = Rc::new(Mock::default());
+            let owner: Rc<dyn Owner> = mock.clone();
+            let how = How { away: true, ..How::default() };
+            let lost = (0..12).filter(|n| {
+                mock.rec.set(n % 2 == 1);
+                refresh(&owner, how).expect("виджет");
+                let (asked, wanted) = (Instant::now(), if n % 2 == 1 { "rec" } else { "wait" });
+                while *mock.seen.borrow() != [wanted] && asked.elapsed() < Duration::from_millis(1_500) {
+                    let mut message = MSG::default();
+                    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                        unsafe { DispatchMessageW(&message) };
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                *mock.seen.borrow() != [wanted]
+            });
+            let lost = lost.count();
+            if let Some(widget) = WIDGET.take() {
+                let _ = unsafe { DestroyWindow(widget.hwnd) };
+            }
+            lost
+        };
+        let threads: Vec<_> = (0..16).map(|_| std::thread::spawn(one)).collect();
+        let lost: usize = threads.into_iter().map(|t| t.join().expect("поток")).sum();
+        assert_eq!(lost, 0, "столько раз из 192 виджет не дорисовался");
+    }
 }

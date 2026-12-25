@@ -22,7 +22,7 @@ import numpy as np
 
 import analyze
 from check_capture import RATE, WORK, run
-from check_tray import Calendar, Reco, ask, event
+from check_tray import SLOW, Calendar, Reco, ask, event
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MODELS = pathlib.Path(os.environ.get("RECO_MODELS") or pathlib.Path.home() / "Reco/models")
@@ -70,9 +70,11 @@ class Service(BaseHTTPRequestHandler):
         mode, path = self.path.strip("/").split("/", 1)
         self.asked.append((mode, path, body, dict(self.headers)))
         code, answer = 200, {}
+        if mode == "slow":
+            time.sleep(4)
         if mode == "down":
             code, answer = 500, {"error": {"message": "сломался"}}
-        elif mode == "locked" and not self.healthy.is_set():
+        elif mode == "refused" or mode == "locked" and not self.healthy.is_set():
             code, answer = 401, {"error": {"message": "bad key"}}
         elif path == "v1/messages":
             answer = {"stop_reason": "end_turn", "content": [{"type": "thinking", "thinking": ""},
@@ -254,11 +256,41 @@ def stuck():
     body, headers = [(b, h) for mode, _, b, h in Service.asked if mode == "locked"][-1]
     assert body["output_config"] == {"effort": "max"} and body["max_tokens"] == 64_000, body
     assert (folder / "summary.md").exists() and "Anthropic-Version" in {k.title() for k in headers}, headers
+    reco.wait("hook.done", count=4)
     assert not (folder / ".reco.json").exists() and "Повторить обработку" not in reco.menu()
     reco.send("Не готовить")
     assert reco.settings()["summary"] is None
     close(reco)
     return "неверный ключ — по запросу на встречу и одно уведомление, после выбора сервиса заново итоги готовы"
+
+
+def meanwhile():
+    """Пока итоги пишутся заново, человек правит прежние, тему и имена: ничего из этого не пропадает."""
+    reco = prepare("meanwhile", models_too=False)
+    reco.save({"apps": ["нет.exe"], "summary": {"via": "anthropic", "url": f"{URL}/slow"}})
+    edited, plain = meeting(reco.home, "2026.12.20-1700"), meeting(reco.home, "2026.12.20-1800")
+    part = {"start_ms": 0, "end_ms": 900, "text": "Проверка.", "speaker": "them", "voice": 1}
+    for f in edited, plain:
+        (f / "transcript.json").write_text(json.dumps({"segments": [part]}), "utf-8")
+        (f / "summary.md").write_text("## Решения\n- прежнее\n", "utf-8")
+    reco.start()
+    ask(reco, "retry", ids=[edited.name, plain.name], stage="summary")
+    for n, f in enumerate((plain, edited), 1):  # свежая первой
+        assert reco.wait("process.started", count=n)["folder"] == f.name
+        time.sleep(1)
+        ask(reco, "title", id=f.name, title="Своя тема")
+        ask(reco, "name", id=f.name, who="1", name="Анна Лесная")
+        if f == edited:
+            ask(reco, "summary", id=f.name, sections=[{"title": "Решения", "lines": [{"text": "исправлено рукой", "item": True}]}])
+        reco.wait("process.done", 20, count=n)
+    time.sleep(0.5)
+    texts = [(f / "summary.md").read_text("utf-8") for f in (plain, edited)]
+    metas = [json.loads((f / name).read_text("utf-8")) for f in (plain, edited) for name in ("meta.json", "speakers.json")]
+    close(reco)
+    assert "прежнее" not in texts[0], f"итоги не обновились: {texts[0]}"
+    assert "исправлено рукой" in texts[1], f"правка пропала: {texts[1]}"
+    assert [m.get("title") for m in metas[::2]] == ["Своя тема"] * 2 and all(m["voices"] == {"1": "Анна Лесная"} for m in metas[1::2]), metas
+    return "правка итогов, тема и имя на месте, нетронутые итоги обновлены"
 
 
 def fetch():
@@ -362,6 +394,34 @@ def voices():
     return f"имя перешло в прошлую встречу и вернулось назад, отпечатки за {printed['ms'] / 1000:.1f} с, пик {printed['peak_mb']:.0f} МБ"
 
 
+def outlived():
+    """Reco погиб, пока работал первый хук из двух: первый закончит сам, второй выполнится после запуска."""
+    reco = prepare("outlived", models_too=False)
+    run = hooks(reco, "meeting.failed")[0]["run"]
+    folder = meeting(reco.home, "2026.12.20-1900")
+    (folder / "transcript.json").write_text(json.dumps({"segments": [{"start_ms": 0, "end_ms": 900, "text": "Проверка.", "speaker": "me"}]}), "utf-8")
+    reco.save({"apps": ["нет.exe"], "summary": {"via": "anthropic", "url": f"{URL}/refused"},
+               "hooks": [{"event": "meeting.failed", "run": line} for line in (f"ping -n 5 127.0.0.1 >nul & {run}", run)]})
+    state = lambda: json.loads((folder / ".reco.json").read_text("utf-8")).get("hooks")
+    reco.start()
+    reco.wait("process.failed")
+    end = time.time() + 5
+    while (state() or [{}])[0].get("from") != 1 and time.time() < end:
+        time.sleep(0.05)
+    reco.process.kill()
+    assert [(h["event"], h.get("from")) for h in state()] == [("meeting.failed", 1)] and not heard(reco), (state(), heard(reco))
+    end = time.time() + 15 * SLOW
+    while not heard(reco) and time.time() < end:
+        time.sleep(0.1)
+    assert len(heard(reco)) == 1, "начатый хук не закончил сам"
+    reco.start()
+    reco.wait("hook.done")
+    assert [h["stage"] for h in heard(reco)] == ["summary"] * 2 and len(reco.events("hook.again")) == 1, heard(reco)
+    assert not state(), state()
+    close(reco)
+    return "Reco убит посреди первого хука: он закончил сам, второй выполнен после запуска, повторов нет"
+
+
 def calendar():
     """Тема и участники приходят из календаря: для идущей записи и для той, что закончилась без него."""
     now = time.time()
@@ -428,6 +488,8 @@ def journal():
         lines = [f"{kind} {what}" for kind, _, what, _ in analyze.analyze(WORK / name, since, tests=True)[2]]
         # у одной вымышленной встречи нарочно нет meta.json
         lines = [x for x in lines if not x.startswith(analyze.NOTE) and "нет meta.json" not in x]
+        # на слабом компьютере расшифровка медленнее цели, и это не ошибка разбора
+        lines = [x for x in lines if SLOW == 1 or "расшифрованы за" not in x]
         assert len(lines) == count and all(text in x for x in lines), f"{name}: ждали {count} × {text}, есть {lines}"
     return "отказ сервиса, неверный ключ и падение помощника названы, лишних замечаний нет"
 
@@ -440,7 +502,7 @@ if __name__ == "__main__":
     threading.Thread(target=server.serve_forever, daemon=True).start()
     URL = f"http://127.0.0.1:{server.server_port}"
     # одновременно работают не больше двух помощников по четыре потока
-    stages = [{"встреча целиком": full, "неверный ключ": stuck, "запись важнее": interrupted, "календарь": calendar},
+    stages = [{"встреча целиком": full, "неверный ключ": stuck, "правки во время итогов": meanwhile, "запись важнее": interrupted, "календарь": calendar, "хук после сбоя": outlived},
               {"скачивание и хранение": fetch, "знакомые голоса": voices}]
     chosen = sys.argv[1:]
     stages = [{n: c for n, c in s.items() if not chosen or c.__name__ in chosen} for s in stages]

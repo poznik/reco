@@ -2,18 +2,19 @@
 //! и играет тихие щелчки шума раз в секунду либо звук настоящей встречи.
 //!
 //! fake-call СЕКУНД [--release-mic N] [--retake-mic N] [--child] [--silent] [--no-output] [--category N]
-//!           [--sound-after N] [--hear ПОРТ] [--voice ФАЙЛ --voice-at МС] [--output ИМЯ] [--no-mic]
-//!           [--leave N --return N] [--move-at N --move-to ИМЯ] [--played ФАЙЛ] [--seize ИМЯ] [--seize-mic]
+//!           [--sound-after N] [--sound-until N] [--tone ГЦ] [--hear ПОРТ] [--voice ФАЙЛ --voice-at МС] [--output ИМЯ] [--no-mic]
+//!           [--leave N --return N] [--move-at N --move-to ИМЯ [--move-back N]] [--played ФАЙЛ] [--seize ИМЯ] [--seize-mic]
 //!           [--beep-to ИМЯ --beep-at N] [--mic-off С ПО ...] [--window НОМЕР С ПО ЗАГОЛОВОК ...]
-//!           [--parked ИМЯ] [--listens ИМЯ --listens-at N] [--run ПРОГРАММА ...]
-//! fake-call outputs
+//!           [--parked ИМЯ] [--listens ИМЯ --listens-at N] [--keep-listening] [--run ПРОГРАММА ...]
+//! fake-call outputs | mics
 //!
 //! --silent — вывод открыт, но молчит; --category 3 — звук связи, как у Teams и Elseconf;
+//! --tone — щелчки не шумом, а тоном: по нему видно, чей это звук, когда проверок много сразу;
 //! --hear — играть то, что приходит на этот порт от участника встречи: 16 бит, 48 кГц, один канал;
 //! --voice — играть файл в том же виде, --voice-at — когда он начался, мс Unix;
 //! --leave и --return — выйти из встречи и вернуться: закрыты и микрофон, и вывод;
-//! --move-at и --move-to — перейти на другое устройство вывода, как при смене наушников;
-//! --played — сохранить сыгранное: 8 байт времени начала, мс Unix, дальше звук вместе с перерывами;
+//! --move-at и --move-to — перейти на другое устройство вывода, как при смене наушников, --move-back — вернуться;
+//! --played — сохранять сыгранное: 8 байт времени начала, мс Unix, дальше звук вместе с перерывами;
 //! --seize — забрать это устройство вывода целиком, монопольно;
 //! --seize-mic — держать микрофон не как все, а монопольно;
 //! --beep-to и --beep-at — с этой секунды каждые 4 с играть короткий громкий сигнал на другом устройстве;
@@ -21,18 +22,20 @@
 //! --window — на эти секунды окно с заголовком, одно за другим под тем же номером — смена заголовка;
 //! --parked — вывод на этом устройстве открыт и остановлен, как у Elseconf после сигнала на мониторе;
 //! --listens и --listens-at — с этой секунды слушать всё, что играет это устройство, как для подавления эха;
+//! --keep-listening — слушать и после выхода из созвона;
 //! --run — последним: запустить дочернюю программу, она и звучит;
-//! outputs — устройства вывода: «+» у выбранного в Windows, «!» у занятого
+//! --mic ИМЯ — занять этот микрофон, а не тот, что выбран в Windows;
+//! outputs и mics — устройства вывода и микрофоны: «+» у выбранного в Windows, «!» у занятого
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reco_win::capture::{Source, Stream};
 use reco_win::play::{Player, seize};
-use reco_win::sessions::{OutputMeter, default_endpoints, output_named, outputs};
+use reco_win::sessions::{OutputMeter, default_endpoints, mics, output_named, outputs};
 use reco_win::system::{Com, unix_ms};
 use reco_win::titles::Fake;
 
@@ -87,14 +90,29 @@ fn voice(path: &str, started: i64) -> Res<impl FnMut() -> i16> {
     })
 }
 
-fn clicks(quiet: u64) -> impl FnMut() -> i16 {
+fn clicks(sounds: std::ops::Range<u64>, tone: u64) -> impl FnMut() -> i16 {
     let (mut at, mut seed) = (0u64, std::process::id().wrapping_mul(0x9E37_79B1) | 1);
+    // тон длиной с короткое слово
+    let length = if tone > 0 { 3_200 } else { 1_600 };
+    let step = tone as f64 * std::f64::consts::TAU / 16_000.0;
     move || {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
         at += 1;
-        if at > quiet && at % 16_000 < 1_600 { (seed as i32 % LEVEL) as i16 } else { 0 }
+        match sounds.contains(&at) && at % 16_000 < length {
+            true if tone > 0 => ((at as f64 * step).sin() * f64::from(LEVEL)) as i16,
+            true => (seed as i32 % LEVEL) as i16,
+            false => 0,
+        }
+    }
+}
+
+/// Звук встречи идёт и без нас: пропускает его до отсчёта `to`.
+fn skip(sound: &mut impl FnMut() -> i16, taken: &mut usize, to: usize) {
+    while *taken < to {
+        sound();
+        *taken += 1;
     }
 }
 
@@ -119,11 +137,17 @@ fn main() -> Res<()> {
         }
         return Ok(());
     }
+    if has("mics") {
+        let _com = Com::init()?;
+        let (default, _) = default_endpoints()?;
+        mics()?.iter().for_each(|(id, name)| println!("{}\t{name}", if *id == default { "+" } else { "" }));
+        return Ok(());
+    }
     let seconds: u64 = args.first().ok_or("сколько секунд?")?.parse()?;
     let release = number("--release-mic", seconds)?;
     let retake = number("--retake-mic", seconds)?;
     let (leave, back) = (number("--leave", seconds)?, number("--return", seconds)?);
-    let move_at = number("--move-at", seconds)?;
+    let (move_at, move_back) = (number("--move-at", seconds)?, number("--move-back", seconds)?);
     let mut next_beep = number("--beep-at", 4)?;
     let span = |a: &str, b: &str| -> Res<std::ops::Range<u64>> { Ok(a.parse()?..b.parse()?) };
     let offs = every("--mic-off", 2).into_iter().map(|v| span(&v[0], &v[1])).collect::<Res<Vec<_>>>()?;
@@ -132,6 +156,7 @@ fn main() -> Res<()> {
     let mut shown: HashMap<&String, (Fake, &String)> = HashMap::new();
     let category = number("--category", 0)? as i32;
     let quiet = if has("--silent") { u64::MAX } else { number("--sound-after", 0)? * 16_000 };
+    let sounds = quiet..number("--sound-until", u64::MAX / 16_000)? * 16_000;
     // звук настоящего звонка играет сам участник: он дочерний процесс
     if let Some(i) = args.iter().position(|a| a == "--run") {
         std::process::Command::new(args.get(i + 1).ok_or("--run ПРОГРАММА")?).args(&args[i + 2..]).spawn()?;
@@ -148,10 +173,14 @@ fn main() -> Res<()> {
     } else if let Some(path) = text("--voice") {
         (Box::new(voice(path, number("--voice-at", unix_ms() as u64)? as i64)?), VOICE_RATE as u32)
     } else {
-        (Box::new(clicks(quiet)), 16_000)
+        (Box::new(clicks(sounds, number("--tone", 0)?)), 16_000)
     };
     let _com = Com::init()?;
-    let (mic, mut output) = default_endpoints()?;
+    let (mut mic, mut output) = default_endpoints()?;
+    if let Some(name) = text("--mic") {
+        let found = mics()?.into_iter().find(|(_, n)| n.contains(name.as_str()));
+        mic = found.ok_or_else(|| format!("нет микрофона «{name}»"))?.0;
+    }
     if let Some(name) = text("--output") {
         output = output_named(name)?;
     }
@@ -159,7 +188,8 @@ fn main() -> Res<()> {
     let _parked = text("--parked").map(|name| parked(name, category)).transpose()?;
     let listened = text("--listens").map(|name| output_named(name)).transpose()?;
     let (mut listened, listens_at) = (listened.map(|endpoint| Source::Output { endpoint }), number("--listens-at", 0)?);
-    let mut echo = None;
+    let mut echo: Option<Stream> = None;
+    let first = output.clone();
     let moved = text("--move-to").map_or_else(|| Ok(output.clone()), |name| output_named(name))?;
     let source = Source::Mic { endpoint: mic };
     let mut _own_mic = None;
@@ -172,26 +202,42 @@ fn main() -> Res<()> {
     let _seized = text("--seize").map(|name| output_named(name).and_then(|id| seize(&id))).transpose()?;
     let mut played: Vec<i16> = Vec::new();
     let (started, started_ms) = (Instant::now(), unix_ms());
+    let mut kept = text("--played").map(std::fs::File::create).transpose()?;
+    if let Some(file) = &mut kept {
+        file.write_all(&started_ms.to_le_bytes())?;
+    }
+    // сколько отсчётов встречи взято, вместе с пропущенными
+    let (mut saved, mut taken) = (0, 0);
     let at = || started.elapsed().as_millis() as usize * rate as usize / 1000;
     while started.elapsed() < Duration::from_secs(seconds) {
         let second = started.elapsed().as_secs();
         if (leave..back).contains(&second) {
             (mic, player) = (None, None);
+            if !has("--keep-listening") {
+                echo = None;
+            }
+            if let Some(echo) = &mut echo {
+                echo.drain(|_| {})?;
+            }
             // звук идёт дальше без нас, а остаток закрытого буфера не прозвучал
             played.resize(at(), 0);
-            (0..rate / 20).for_each(|_| _ = sound());
+            skip(&mut sound, &mut taken, at());
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
         if second >= back && back < seconds && player.is_none() && !has("--no-output") {
             player = Some(Player::open(&output, category, rate)?);
             mic = Some(Stream::open(&source)?);
-        }
-        if second >= move_at && output != moved {
-            output.clone_from(&moved);
-            drop(player.take());
             played.resize(at(), 0);
+            skip(&mut sound, &mut taken, at());
+        }
+        let place = if (move_at..move_back).contains(&second) { &moved } else { &first };
+        if output != *place {
+            output.clone_from(place);
+            drop(player.take());
             player = Some(Player::open(&output, category, rate)?);
+            played.resize(at(), 0);
+            skip(&mut sound, &mut taken, at());
         }
         // сигнал о выключенном микрофоне: программа на миг открывает второе устройство
         if let Some(to) = &beep_to
@@ -253,15 +299,16 @@ fn main() -> Res<()> {
             player.feed(|| {
                 let sample = sound();
                 played.push(sample);
+                taken += 1;
                 sample
             })?;
         }
+        // сразу, а не в конце: программу могут и убить
+        if let Some(file) = &mut kept {
+            file.write_all(&played[saved..].iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>())?;
+            saved = played.len();
+        }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    if let Some(path) = text("--played") {
-        let mut bytes = started_ms.to_le_bytes().to_vec();
-        bytes.extend(played.iter().flat_map(|s| s.to_le_bytes()));
-        std::fs::write(path, bytes)?;
     }
     Ok(())
 }

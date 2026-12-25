@@ -42,6 +42,8 @@ const PAUSE: u64 = 1_000;
 const LONG: u64 = 8_000;
 /// Насколько повтор чужих слов в микрофоне расходится с ними по времени.
 const ECHO: u64 = 900;
+/// Запись длиннее не бывает: 1000 часов в миллисекундах.
+pub const LONGEST: u64 = 3_600_000_000;
 
 /// Слова из частей модели. Часть, которая начинает слово, помечена «▁».
 pub fn words<'a>(tokens: impl IntoIterator<Item = (&'a str, i64, i64)>) -> Vec<(String, i64, i64)> {
@@ -255,12 +257,14 @@ pub fn transcript(segments: &[Segment], engine: &str, model: &str, created: &str
 /// Читает реплики обратно: для итогов и повторов.
 pub fn read(transcript: &Value) -> Option<Vec<Segment>> {
     let segment = |v: &Value| {
+        // время за пределами любой записи — испорченный файл
+        let start = v["start_ms"].as_u64().filter(|&t| t <= LONGEST)?;
         Some(Segment {
-            start: v["start_ms"].as_u64()?,
-            end: v["end_ms"].as_u64()?,
+            start,
+            end: v["end_ms"].as_u64()?.clamp(start, LONGEST),
             text: v["text"].as_str()?.to_owned(),
             me: v["speaker"].as_str()? == "me",
-            voice: v["voice"].as_u64().map(|n| n as u32),
+            voice: v["voice"].as_u64().and_then(|n| u32::try_from(n).ok()),
         })
     };
     transcript["segments"].as_array()?.iter().map(segment).collect()

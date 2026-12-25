@@ -25,6 +25,13 @@ pub fn sure(peak: f32, others: f32) -> bool {
     peak > others * ECHO
 }
 
+/// Программа не играет, а слушает: её громкость всё время повторяет чужую. У живого голоса рядом с музыкой
+/// так не бывает, то он громче, то тише. `others` — все остальные вместе, `loudest` — самый громкий из них:
+/// устройство бывает слышно сразу нескольким программам, и сумма одного и того же звука ни о чём не говорит.
+pub fn listens(peak: f32, others: f32, loudest: f32) -> bool {
+    !sure(peak, others) && peak * 3.0 > loudest
+}
+
 #[derive(Default)]
 pub struct Follow {
     /// Здесь программа уже звучала.
@@ -47,7 +54,9 @@ impl Follow {
             let there = sounded.iter().find(|s| s.endpoint != here && s.sure);
             let there = there.or_else(|| sounded.iter().find(|s| at.is_none() && !self.heard && s.endpoint != here));
             if at.is_some_and(|s| s.sure) {
-                (self.heard, self.away) = (true, None);
+                self.heard = true;
+                // звучит и тут, и там: на каком устройстве голос, а где сигнал, не видно, счёт стоит
+                self.away = self.away.take().filter(|_| there.is_some());
             } else if let Some(there) = there {
                 let before = self.away.take().filter(|(e, _)| *e == there.endpoint).map_or(0, |(_, n)| n);
                 // пока здесь не прозвучало ничего, терять нечего: переходим на первый же её звук
@@ -58,12 +67,14 @@ impl Follow {
                 self.away = self.away.take().filter(|(_, n)| *n > 1).map(|(e, n)| (e, n - 1));
             }
         }
+        // вывод там уже закрыт: это был сигнал, и к следующему его секунды не прибавляются
+        self.away = self.away.take().filter(|(e, _)| open.is_empty() || open.contains(&e.as_str()));
         let gone = !open.is_empty() && !open.contains(&here);
-        let moved = self.away.as_ref().filter(|(e, n)| *n >= AWAY_S && (!gone || open.contains(&e.as_str())));
-        let last = self.away.as_ref().filter(|(e, _)| gone && open.contains(&e.as_str()));
-        let to = moved.or(last).map(|(e, _)| e.clone()).or_else(|| gone.then(|| open[0].to_owned()))?;
-        let sure = second.is_none_or(|s| s.iter().any(|s| s.endpoint == to && s.sure));
-        *self = Self { doubt: !sure && !gone, ..Self::default() };
+        let there = self.away.as_ref().filter(|(_, n)| *n >= AWAY_S || gone).map(|(e, _)| e.clone());
+        let to = there.or_else(|| gone.then(|| open[0].to_owned()))?;
+        let here = second.map(|s| s.iter().any(|s| s.endpoint == to && s.sure));
+        // прежний вывод закрыт, а в новом уже говорят: сигнал рядом отсюда не уводит
+        *self = Self { heard: gone && here == Some(true), doubt: here == Some(false) && !gone, ..Self::default() };
         Some(to)
     }
 }
@@ -78,6 +89,16 @@ mod tests {
 
     fn echo(e: &str) -> Vec<Sound> {
         vec![Sound { endpoint: e.to_owned(), sure: false }]
+    }
+
+    #[test]
+    fn слушает_или_говорит() {
+        let one = |peak, other| listens(peak, other, other);
+        assert!(one(0.30, 0.30) && one(0.36, 0.30) && one(0.11, 0.30));
+        assert!(!one(0.40, 0.30), "громче остальных");
+        assert!(!one(0.05, 0.30), "музыка играет, а программа звучит по-своему");
+        assert!(!one(0.05, 0.0), "кроме неё никто не звучит");
+        assert!(listens(0.30, 0.30 * 5.0, 0.30), "музыку слушают ещё четыре программы");
     }
 
     #[test]
@@ -142,6 +163,13 @@ mod tests {
         // заговорили снова: счёт сначала
         assert_eq!(f.next("динамики", &["динамики"], Some(&at("динамики"))), None);
         assert_eq!(f.next("динамики", &["динамики"], Some(&at("гарнитура"))), None);
+        // все молчат, а сигнал повторяется: вывод ради него каждый раз открывают и закрывают
+        for _ in 0..10 {
+            assert_eq!(f.next("динамики", &["гарнитура", "динамики"], None), None);
+            assert_eq!(f.next("динамики", &["динамики"], None), None);
+            assert_eq!(f.next("динамики", &["динамики"], Some(&at("гарнитура"))), None);
+            assert_eq!(f.next("динамики", &["динамики"], Some(&[])), None);
+        }
     }
 
     #[test]
@@ -151,6 +179,9 @@ mod tests {
         assert_eq!(f.next("динамики", &["гарнитура"], None), Some("гарнитура".into()));
         // программа не открыла пока ничего: ждём
         assert_eq!(f.next("гарнитура", &[], None), None);
+        // в ту же секунду заговорили на новом месте, а потом рядом прозвучал сигнал
+        assert_eq!(f.next("гарнитура", &["монитор"], Some(&at("монитор"))), Some("монитор".into()));
+        assert_eq!(f.next("монитор", &["гарнитура", "монитор"], Some(&at("гарнитура"))), None);
     }
 
     #[test]

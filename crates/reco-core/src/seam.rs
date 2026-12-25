@@ -15,6 +15,9 @@ const SETTLE_MS: u64 = 8_000;
 /// Столько после возврата микрофона ждём, не сменится ли окно. Спешить незачем: запись делится
 /// задним числом.
 const WAIT_MS: u64 = 20_000;
+/// Окна прошлой встречи висят столько после возврата микрофона, и ничего нового не открылось: встреча та же.
+/// Дольше ждать вредно: окно могут сменить и посреди встречи, например показом экрана.
+const STAYED_MS: u64 = 8_000;
 const ASK_MS: u64 = 8_000;
 /// Дольше ответа календаря не ждём.
 const GIVE_UP_MS: u64 = 40_000;
@@ -40,6 +43,8 @@ pub struct Habits {
     background: Vec<u64>,
     /// Заголовки, которые были на каждом созвоне: о теме они не говорят.
     usual: Vec<String>,
+    /// Заголовки окон, которые остались после созвона.
+    idle: Vec<String>,
     calls: u32,
 }
 
@@ -109,6 +114,8 @@ pub struct Seams {
     /// Сколько раз программа звучала и когда последний.
     voiced: u32,
     sound: Option<u64>,
+    /// Заголовок прошлой встречи, когда запись разделилась.
+    past: Option<String>,
 }
 
 impl Open {
@@ -139,6 +146,11 @@ fn same(a: &str, b: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || short.chars().count() >= 4 && !rest.starts_with(char::is_alphanumeric))
 }
 
+/// Дольше всех на экране, из равных — то, что появилось раньше.
+fn best(list: Vec<(&Seen, String)>) -> Option<String> {
+    list.into_iter().max_by_key(|(s, _)| (s.ms, std::cmp::Reverse(s.first))).map(|(_, t)| t)
+}
+
 /// Окно `w` из нынешних — это прежнее окно `k`, может быть, с дописанным заголовком.
 /// «Встреча» и «Программа» — начало многих заголовков, поэтому дописанным считаем, только если
 /// оба окна не висят рядом сами по себе.
@@ -159,6 +171,7 @@ impl Seams {
             shadow: None,
             voiced: 0,
             sound: None,
+            past: None,
         }
     }
 
@@ -295,6 +308,13 @@ impl Seams {
         }
     }
 
+    /// После стыка видны те же окна, что и до него.
+    fn untouched(&self, open: &Open) -> bool {
+        let from = open.gaps[0].0;
+        open.known.iter().all(|k| self.now.contains(k))
+            && self.now.iter().all(|w| self.seen.iter().any(|s| s.first < from && s.title == w.title))
+    }
+
     /// Пора спросить календарь: возвращает, когда началась запись и когда микрофон заняли снова.
     pub fn asks(&mut self, now: u64) -> Option<(u64, u64)> {
         let open = self.open.as_ref()?;
@@ -320,7 +340,8 @@ impl Seams {
             self.sound = sound;
             self.voiced += 1;
         }
-        let verdict = self.verdict(self.open.as_ref()?);
+        let open = self.open.as_ref()?;
+        let (verdict, untouched) = (self.verdict(open), self.untouched(open));
         let open = self.open.as_mut()?;
         let (released, back) = *open.gaps.last()?;
         if let Some(t) = sound.filter(|&t| t > open.gaps[0].0 && open.sounds.last().is_none_or(|&l| t >= l + 500)) {
@@ -334,8 +355,8 @@ impl Seams {
         }
         let waited = now.saturating_sub(back?);
         let by = match (verdict, open.calendar) {
+            (Verdict::Same, _) if waited >= if untouched { STAYED_MS } else { WAIT_MS } => "title",
             _ if waited < WAIT_MS => return None,
-            (Verdict::Same, _) => "title",
             (Verdict::Unknown, Some(true)) => return Some(self.next("calendar", back.map(|t| t - 1))),
             (Verdict::Unknown, Some(false)) => "calendar",
             (Verdict::Unknown, None) if waited >= GIVE_UP_MS => "nothing",
@@ -343,6 +364,27 @@ impl Seams {
         };
         self.open = None;
         Some(Decision::Same { by })
+    }
+
+    /// Запись просят удалить, а микрофон после перерыва занят снова или окно только что сменилось, и та же
+    /// это встреча, ещё не видно. Прошлую потом не вернуть, поэтому удалять можно только то, что после стыка.
+    pub fn doubt(&mut self) -> Option<Cut> {
+        if self.open.is_none()
+            && self.shadow.as_ref().is_some_and(|o| o.voiced && self.verdict(o) == Verdict::Other)
+            && let Some(mut open) = self.shadow.take()
+        {
+            open.gaps[0].1 = Some(open.gaps[0].0);
+            self.open = Some(open);
+        }
+        let gaps = &mut self.open.as_mut()?.gaps;
+        let last = gaps.iter().rposition(|g| g.1.is_some())?;
+        // после него микрофон могли отпустить ещё раз
+        gaps.truncate(last + 1);
+        let back = gaps[last].1;
+        match self.next("user", back.map(|t| t.saturating_sub(1))) {
+            Decision::Next { cut, .. } => Some(cut),
+            Decision::Same { .. } => None,
+        }
     }
 
     /// `changed` — когда началась следующая встреча. `None` — когда закрылось окно прошлой.
@@ -354,10 +396,18 @@ impl Seams {
         // микрофон могли отпускать и раньше, а окно закрылось вместе с одним из отпусканий
         let &(released, back) = open.gaps.iter().min_by_key(|g| g.0.abs_diff(changed)).expect("стык");
         let changed = changed.clamp(released, back.unwrap_or(u64::MAX));
+        // окна прошлой встречи закрылись, остались главные. Иначе сами окна ничего не сказали
+        let left = (by == "title").then(|| self.now.clone());
+        self.past = self.longest(&|t| Some(t.to_owned()), left.as_deref(), open.gaps[0].0);
         let end = open.sounds.iter().rev().find(|&&t| t <= changed).map_or(released, |&t| t.max(released));
         let sounded = open.sounds.iter().find(|&&t| t > changed).map(|t| t - LEAD_MS.min(*t));
         let start = sounded.into_iter().chain(back).min().unwrap_or(changed).max(end);
         self.habits = self.habits_after();
+        if by == "title" && self.habits.background.is_empty() {
+            // окно встречи закрылось, а эти пережили стык: они и есть главные
+            let stayed = self.now.iter().filter(|w| open.known.iter().any(|k| k.id == w.id));
+            (self.habits.background, self.habits.idle) = stayed.map(|w| (w.id, w.title.clone())).unzip();
+        }
         // окна следующей встречи уже видны, их история начинается со стыка
         self.seen.retain(|s| s.last > changed);
         for s in &mut self.seen {
@@ -389,8 +439,52 @@ impl Seams {
         let mut habits = self.habits_after();
         if let Some(left) = left {
             habits.background = left.iter().map(|w| w.id).collect();
+            habits.idle = left.iter().map(|w| clean(&w.title)).collect();
         }
         habits
+    }
+
+    /// Тема этого созвона. `read` достаёт её из заголовка, `left` — окна, которые остались после созвона.
+    /// Пока он идёт, первые секунды ждём: сначала в заголовке бывает имя комнаты.
+    pub fn topic(&self, read: &dyn Fn(&str) -> Option<String>, left: Option<&[Window]>) -> Option<String> {
+        if left.is_none() && self.looked.is_none_or(|t| t < self.began + WARM_UP_MS) {
+            return None;
+        }
+        self.longest(read, left, u64::MAX)
+    }
+
+    /// Тема прошлой встречи после стыка. Отдаётся один раз.
+    pub fn past_topic(&mut self, read: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        self.past.take().and_then(|t| read(&t))
+    }
+
+    /// Окно встречи, которое было видно до `until` дольше всех. Когда не понять, какое из окон главное,
+    /// ответа нет: чужое название хуже, чем никакого.
+    fn longest(&self, read: &dyn Fn(&str) -> Option<String>, left: Option<&[Window]>, until: u64) -> Option<String> {
+        let h = &self.habits;
+        let left_ids = |id: u64| left.is_some_and(|l| l.iter().any(|w| w.id == id));
+        let idle =
+            |s: &Seen| h.idle.contains(&s.title) || left.is_some_and(|l| l.iter().any(|w| clean(&w.title) == s.title));
+        // программу могли перезапустить: окно новое, а заголовок прежний
+        let main = |s: &Seen| h.background.contains(&s.window) || left_ids(s.window) || idle(s);
+        let usual = |s: &Seen| h.calls >= 2 && h.usual.contains(&s.title);
+        // то, что мелькнуло в начале, не считается, если созвон был длиннее
+        let late = self.looked.is_some_and(|t| t.min(until) >= self.began + WARM_UP_MS);
+        let seen = || {
+            let real = self.seen.iter().filter(|s| s.first < until && !usual(s));
+            real.filter(|s| !late || s.last >= self.began + WARM_UP_MS)
+        };
+        let own: Vec<(&Seen, String)> =
+            seen().filter(|s| !main(s)).filter_map(|s| Some((s, read(&s.title)?))).collect();
+        let known = left.is_some() || !h.background.is_empty();
+        let one = own.iter().all(|(s, _)| s.window == own[0].0.window);
+        if !own.is_empty() {
+            return if known || one { best(own) } else { None };
+        }
+        // у программы одно окно на всё: тема в нём сменяет обычный заголовок
+        let single = self.seen.iter().filter(|s| s.first < until).all(main);
+        let titles = seen().filter(|s| single && !idle(s));
+        best(titles.filter_map(|s| Some((s, read(&s.title)?))).collect())
     }
 }
 
@@ -445,7 +539,104 @@ mod tests {
     const B: (u64, &str) = (3, "Встреча · Ретро");
 
     fn knows() -> Habits {
-        Habits { background: vec![1], usual: Vec::new(), calls: 1 }
+        Habits {
+            background: vec![1], idle: vec!["Программа — логин".into()], usual: Vec::new(), calls: 1
+        }
+    }
+
+    fn topic_of(p: &Play, left: Option<&[(u64, &str)]>) -> Option<String> {
+        let left = left.map(windows);
+        p.seams.topic(&|t| crate::topic::of_title(t, "программа.exe"), left.as_deref())
+    }
+
+    #[test]
+    fn тема_созвона_из_окна() {
+        let topic = Some("Планёрка".to_owned());
+        // программа известна: первые секунды в окне имя комнаты, тему ждём
+        let mut p = Play::new(knows());
+        p.to(6, true, true, &[MAIN, (2, "Комната 7")]);
+        assert_eq!(topic_of(&p, None), None);
+        p.to(15, true, true, &[MAIN, A]);
+        assert_eq!(topic_of(&p, None), None, "двадцать секунд ещё не прошли");
+        p.to(40, true, true, &[MAIN, A]);
+        assert_eq!(topic_of(&p, None), topic);
+        // меню и список участников открывали ненадолго
+        p.to(60, true, true, &[MAIN, A, (5, "Кто звонит в дверь")]);
+        assert_eq!((topic_of(&p, None), topic_of(&p, Some(&[MAIN]))), (topic.clone(), topic.clone()));
+
+        // программу перезапустили, номера окон другие
+        let mut p = Play::new(knows());
+        p.to(60, true, true, &[(7, MAIN.1), (8, A.1)]);
+        assert_eq!(topic_of(&p, None), topic);
+
+        // первый созвон: главное окно узнаём только в конце
+        let mut p = Play::new(Habits::default());
+        let main = (1, "Программа — Иван Петров");
+        p.to(60, true, true, &[main, A]);
+        assert_eq!(topic_of(&p, None), None);
+        assert_eq!(topic_of(&p, Some(&[main])), topic);
+
+        // одно окно на всё: тема сменяет обычный заголовок
+        let mut p = Play::new(Habits::default());
+        p.to(5, true, true, &[(1, "Мой день")]);
+        p.to(60, true, true, &[(1, "Планёрка")]);
+        assert_eq!(topic_of(&p, Some(&[(1, "Мой день")])), topic);
+        // главное окно с человеком в заголовке и встреча без темы: названия нет
+        let mut p = Play::new(Habits::default());
+        p.to(60, true, true, &[(1, "Иван Петров"), (2, "abc-defg-hij")]);
+        assert_eq!(topic_of(&p, Some(&[(1, "Иван Петров")])), None);
+    }
+
+    #[test]
+    fn не_сохранять_сразу_после_перехода() {
+        let mut p = Play::new(knows());
+        p.to(600, true, true, &[MAIN, A]);
+        assert_eq!(p.seams.doubt(), None, "стыка нет: удаляется всё");
+        p.to(603, false, false, &[MAIN]);
+        assert_eq!(p.seams.doubt(), None, "следующая ещё не началась");
+        p.to(604, true, false, &[MAIN]);
+        let cut = p.seams.doubt().expect("микрофон занят снова");
+        assert!((600_000..604_000).contains(&cut.end) && (603_000..=604_000).contains(&cut.start), "{cut:?}");
+        assert_eq!(p.seams.doubt(), None);
+
+        // стык уже разобрали: та же встреча, удаляется вся
+        let mut p = Play::new(knows());
+        p.to(600, true, true, &[MAIN, A]);
+        p.to(603, false, false, &[MAIN, A]);
+        assert_eq!(p.to(640, true, true, &[MAIN, A]), Some(Decision::Same { by: "title" }));
+        assert_eq!(p.seams.doubt(), None);
+
+        // окно сменилось, а микрофон программа не отпускала
+        let mut p = Play::new(knows());
+        p.to(600, true, true, &[MAIN, A]);
+        p.to(606, true, true, &[MAIN, B]);
+        let cut = p.seams.doubt().expect("окно сменилось");
+        assert!((599_000..=606_000).contains(&cut.start) && cut.end == cut.start, "{cut:?}");
+    }
+
+    #[test]
+    fn у_каждой_встречи_своя_тема() {
+        let read = |t: &str| crate::topic::of_title(t, "программа.exe");
+        for habits in [Habits::default(), knows()] {
+            let mut p = Play::new(habits);
+            p.to(600, true, true, &[MAIN, A]);
+            p.to(604, false, false, &[MAIN]);
+            let d = p.to(640, true, true, &[MAIN, B]);
+            assert!(matches!(d, Some(Decision::Next { .. })), "{d:?}");
+            assert_eq!(p.seams.past_topic(&read).as_deref(), Some("Планёрка"));
+            assert_eq!(p.seams.past_topic(&read), None);
+            p.to(700, true, true, &[MAIN, B]);
+            // главное окно пережило стык, поэтому тему второй встречи видно, пока она идёт
+            assert_eq!(topic_of(&p, None).as_deref(), Some("Ретро"));
+            assert_eq!(topic_of(&p, Some(&[MAIN])).as_deref(), Some("Ретро"));
+        }
+        // первая встреча короче двадцати секунд
+        let mut p = Play::new(Habits::default());
+        p.to(2, true, true, &[MAIN, (2, "abc-defg-hij")]);
+        p.to(9, true, true, &[MAIN, A]);
+        p.to(14, false, true, &[MAIN]);
+        assert!(matches!(p.to(40, true, true, &[MAIN, B]), Some(Decision::Next { .. })));
+        assert_eq!(p.seams.past_topic(&read).as_deref(), Some("Планёрка"));
     }
 
     #[test]
@@ -525,9 +716,38 @@ mod tests {
     }
 
     #[test]
+    fn показ_экрана_вскоре_после_перебоя_с_микрофоном() {
+        let call = (3, "Звонок: Вера");
+        let share = (4, "Показ экрана");
+        for habits in [Habits::default(), knows()] {
+            let mut p = Play::new(habits);
+            p.to(15, true, true, &[MAIN, A]);
+            p.to(21, true, true, &[MAIN, A, call]);
+            p.to(28, true, true, &[MAIN, A]);
+            // приняли звонок: микрофон на миг отпущен, окно встречи на месте
+            p.to(30, false, true, &[MAIN, A, call]);
+            assert_eq!(p.to(44, true, true, &[MAIN, A, call]), Some(Decision::Same { by: "title" }));
+            // окно встречи свернулось в панель показа, а потом вернулось
+            assert_eq!(p.to(62, true, true, &[MAIN, share]), None);
+            assert_eq!(p.to(120, true, true, &[MAIN, (5, A.1)]), None);
+        }
+        // а если рядом открылось новое окно, ждём дольше: прошлую встречу могут закрыть и позже
+        let mut p = Play::new(knows());
+        p.to(300, true, true, &[MAIN, A]);
+        p.to(302, false, true, &[MAIN, A]);
+        assert_eq!(p.to(314, true, true, &[MAIN, A, B]), None);
+        assert!(matches!(p.to(330, true, true, &[MAIN, B]), Some(Decision::Next { .. })));
+    }
+
+    #[test]
     fn одно_окно_меняет_заголовок() {
         // как в программах, где созвон идёт в главном окне
-        let mut p = Play::new(Habits { background: vec![1], usual: Vec::new(), calls: 1 });
+        let mut p = Play::new(Habits {
+            background: vec![1],
+            idle: vec!["Программа — логин".into()],
+            usual: Vec::new(),
+            calls: 1,
+        });
         p.to(300, true, true, &[(1, "Планёрка — Толк")]);
         p.to(302, false, false, &[(1, "Толк")]);
         let d = p.to(340, true, true, &[(1, "(3) Ретро — Толк 00:05")]);
@@ -536,7 +756,8 @@ mod tests {
 
     #[test]
     fn неизменный_заголовок_решает_календарь() {
-        let habits = Habits { background: vec![1], usual: vec!["Конференция".into()], calls: 2 };
+        let habits =
+            Habits { background: vec![1], idle: Vec::new(), usual: vec!["Конференция".into()], calls: 2 };
         for (next, wanted) in [(true, true), (false, false)] {
             let mut p = Play::new(habits.clone());
             let list = [MAIN, (2, "Конференция")];
@@ -616,11 +837,11 @@ mod tests {
         let mut p = Play::new(knows());
         p.to(600, true, true, &[MAIN, A]);
         p.to(603, false, true, &[MAIN, A]);
-        p.to(615, true, true, &[MAIN, A]);
-        p.to(618, false, false, &[MAIN]);
-        let d = p.to(660, true, true, &[MAIN, B]);
+        assert_eq!(p.to(609, true, true, &[MAIN, A]), None);
+        p.to(612, false, false, &[MAIN]);
+        let d = p.to(654, true, true, &[MAIN, B]);
         let Some(Decision::Next { cut, .. }) = d else { panic!("{d:?}") };
-        assert_eq!(cut, Cut { end: 615_000, start: 618_000 - LEAD_MS }, "режем у закрытого окна");
+        assert_eq!(cut, Cut { end: 609_000, start: 612_000 - LEAD_MS }, "режем у закрытого окна");
     }
 
     #[test]

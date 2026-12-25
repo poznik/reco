@@ -87,6 +87,8 @@ struct Tape {
     stretch: Stretch,
     rate: f32,
     player: Option<Player>,
+    /// Устройство, на котором играет `player`.
+    output: String,
 }
 
 impl Tape {
@@ -102,6 +104,7 @@ impl Tape {
             stretch: Stretch::default(),
             rate: 1.0,
             player: None,
+            output: String::new(),
         }
     }
 
@@ -163,22 +166,15 @@ impl Tape {
                 self.seek(at);
             }
             Order::Seek(at) => {
-                // «играет» не гаснет: устройство откроется заново через миг
-                let on = self.player.take().is_some();
                 self.seek(at);
-                if on {
-                    self.play();
-                }
+                self.renew();
             }
             Order::Rate(rate) => {
                 let at = self.heard();
-                let on = self.player.take().is_some();
                 self.rate = rate.clamp(0.5, 3.0);
                 self.seek(at);
                 self.show(|s| s.rate = rate);
-                if on {
-                    self.play();
-                }
+                self.renew();
             }
             Order::Close => {
                 self.stop(None);
@@ -197,12 +193,24 @@ impl Tape {
         if self.at >= self.total {
             self.seek(0.0);
         }
-        match default_output().and_then(|d| Player::open(&d, 0, RATE)) {
-            Ok(player) => {
-                self.player = Some(player);
+        let open = |d: String| Ok((Player::open(&d, 0, RATE)?, d));
+        match default_output().and_then(open) {
+            Ok((player, output)) => {
+                (self.player, self.output) = (Some(player), output);
                 self.show(|s| (s.on, s.error) = (true, None));
             }
             Err(e) => self.stop(Some(e.to_string())),
+        }
+    }
+
+    /// Играет с нового места или с новой скоростью. «Играет» при этом не гаснет.
+    fn renew(&mut self) {
+        let Some(player) = &mut self.player else { return };
+        let stays = default_output().is_ok_and(|d| d == self.output);
+        if !stays || player.clear().is_err() {
+            // звук Windows переехал на другое устройство
+            self.player = None;
+            self.play();
         }
     }
 

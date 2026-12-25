@@ -50,7 +50,8 @@ public sealed class Card
         Recording = m.Is("recording"),
         Again = m.Str("again"),
         Imported = m.Has("imported"),
-        Trouble = m["trouble"],
+        // копия: у части ответа есть ссылка на целое, и список на тысячи встреч остался бы в памяти
+        Trouble = m["trouble"]?.DeepClone(),
     };
 
     /// <summary>Что со встречей сейчас.</summary>

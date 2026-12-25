@@ -11,10 +11,11 @@ use serde_json::{Map, Value, json};
 
 use crate::RATE;
 use crate::calendar::{self, Event, unix_ms};
-use crate::library::{self, page, read_json, sections, text, write, write_json};
+use crate::library::{self, WINDOW, page, read_json, sections, text, write, write_json};
 use crate::opus_file;
 use crate::stages::{self, FILE, MARK, TRACKS, Task};
 use crate::talk::{self, Names, Segment};
+use crate::topic::Topic;
 
 /// Настолько раньше первого слова начинается вторая встреча, если тишина это позволяет.
 const LEAD: u64 = 500;
@@ -29,13 +30,25 @@ fn fault(text: &str) -> io::Error {
     io::Error::other(text)
 }
 
+/// Звук оборван или пуст: так и говорим, вместо слов про формат файла.
+fn unreadable(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::InvalidData { fault(BROKEN) } else { e }
+}
+
+pub const BROKEN: &str = "звук этой встречи повреждён, запись осталась как была";
+
 /// Время начала записи, мс Unix.
 pub fn began(meta: &Value) -> io::Result<u64> {
     meta["started"].as_str().and_then(unix_ms).ok_or_else(|| fault("не видно, когда началась запись"))
 }
 
 pub fn length_ms(meta: &Value) -> u64 {
-    meta["duration_seconds"].as_u64().unwrap_or(0) * 1000
+    ms(&meta["duration_seconds"], 1000)
+}
+
+/// Время из файла встречи в миллисекундах. То, чего в записи быть не может, считает нулём.
+fn ms(v: &Value, unit: u64) -> u64 {
+    v.as_u64().filter(|&n| n <= talk::LONGEST / unit).unwrap_or(0) * unit
 }
 
 // ---------- где делить ----------
@@ -105,21 +118,25 @@ pub fn events(
     events: &[Event],
     only: Option<&[String]>,
     app: Option<&str>,
-    now: &Value,
+    meta: &Value,
     (start, at, end): (u64, u64, u64),
 ) -> (Option<Found>, Found) {
+    // тема из окна остаётся у первой встречи: она висела дольше, а о второй ничего не говорит
+    let (now, topic) = (&meta["calendar"], Topic::read(&meta["reco"][WINDOW]));
     let is_now = |e: &Event| {
         let own = text(&now["event_title"]).or_else(|| text(&now["title"]));
         own.as_ref() == Some(&e.title) && now["start"].as_u64().is_none_or(|s| s == e.start)
     };
-    let second = calendar::pick(events, only, app, at, Some(end));
+    let second = calendar::pick(events, only, app, None, at, Some(end));
     if !second.0.as_ref().is_some_and(is_now) {
         return (None, second);
     }
     // общую запись отнесли ко второй встрече
-    let first = calendar::pick(events, only, app, start, Some(at));
+    let first = calendar::pick(events, only, app, topic.as_ref(), start, Some(at));
     match &first.0 {
         Some(e) if !is_now(e) => (Some(first), second),
+        // судя по окну, первой встречи в календаре нет
+        None if topic.is_some_and(|t| t.names) => (Some(first), second),
         _ => (None, (None, None)),
     }
 }
@@ -323,13 +340,13 @@ fn mark(to: &Path, old: &Value, summary: bool, checked: bool) -> io::Result<()> 
 }
 
 fn offset(meta: &Value, track: usize) -> u64 {
-    meta["start_offset_ms"][["mic", "system"][track]].as_u64().unwrap_or(0)
+    ms(&meta["start_offset_ms"][["mic", "system"][track]], 1)
 }
 
 /// Нажатия паузы и другие события из отрезка записи.
 fn events_of(meta: &Value, from: u64, to: u64) -> Vec<Value> {
     let list = meta["reco"]["events"].as_array().into_iter().flatten();
-    let inside = list.filter(|e| e["at_ms"].as_u64().is_some_and(|t| (from..to).contains(&t)));
+    let inside = list.filter(|e| e["at_ms"].as_u64().is_some_and(|t| (from..to.min(talk::LONGEST)).contains(&t)));
     inside
         .map(|e| {
             let mut e = e.clone();
@@ -403,7 +420,7 @@ pub fn split(
         let (source, shift) = (from.join(name), offset(&meta, n));
         let parts = to.map(|d| d.join(name));
         let cut = at.saturating_sub(shift) * u64::from(RATE) / 1000;
-        let [a, b] = opus_file::split(&source, [&parts[0], &parts[1]], cut)?;
+        let [a, b] = opus_file::split(&source, [&parts[0], &parts[1]], cut).map_err(unreadable)?;
         for (part, length) in [a, b].into_iter().enumerate() {
             lengths[part][n] = Some(length * 1000 / u64::from(RATE));
             same_age(&source, &parts[part])?;
@@ -433,6 +450,7 @@ pub fn split(
     }
     if let Some(reco) = tail["reco"].as_object_mut() {
         reco.remove("other_event");
+        reco.remove(WINDOW);
     }
     if tail["start_offset_ms"].is_object() {
         for (n, key) in ["mic", "system"].into_iter().enumerate() {
@@ -512,7 +530,8 @@ pub fn merge(from: [&Path; 2], to: &Path, summary: bool) -> io::Result<Report> {
         // вторая дорожка встаёт на то же место, что и первая
         let start = shift.unwrap_or(after) + offset(&b, n);
         let at = start.saturating_sub(offset(&a, n)) * u64::from(RATE) / 1000;
-        let (begins, length) = opus_file::join(&to.join(name), sources[0].as_deref(), sources[1].as_deref(), at)?;
+        let (begins, length) =
+            opus_file::join(&to.join(name), sources[0].as_deref(), sources[1].as_deref(), at).map_err(unreadable)?;
         let ms = |samples: u64| samples * 1000 / u64::from(RATE);
         if sources[1].is_some() {
             shift.get_or_insert((ms(begins) + offset(&a, n)).saturating_sub(offset(&b, n)));
@@ -528,7 +547,7 @@ pub fn merge(from: [&Path; 2], to: &Path, summary: bool) -> io::Result<Report> {
     meta["ended"] = b["ended"].clone();
     meta["stop_reason"] = b["stop_reason"].clone();
     meta["duration_seconds"] = (whole / 1000).into();
-    let seconds = |v: &Value| v["paused_seconds"].as_u64().unwrap_or(0);
+    let seconds = |v: &Value| ms(&v["paused_seconds"], 1000) / 1000;
     meta["paused_seconds"] = (seconds(&a) + seconds(&b)).into();
     let joined = json!({ "folder": from[1].file_name().unwrap_or_default().to_string_lossy(), "at_ms": shift, "reco": b["reco"] });
     let mut reco = details(&a, lengths, 0, u64::MAX, &Value::Null);
@@ -538,7 +557,7 @@ pub fn merge(from: [&Path; 2], to: &Path, summary: bool) -> io::Result<Report> {
     }
     let mut events = events_of(&a, 0, u64::MAX);
     events.extend(events_of(&b, 0, u64::MAX).into_iter().map(|mut e| {
-        e["at_ms"] = (e["at_ms"].as_u64().unwrap_or(0) + shift).into();
+        e["at_ms"] = e["at_ms"].as_u64().unwrap_or(0).saturating_add(shift).into();
         e
     }));
     reco["events"] = events.into();
@@ -548,6 +567,9 @@ pub fn merge(from: [&Path; 2], to: &Path, summary: bool) -> io::Result<Report> {
         if let (Some(x), Some(y)) = (of(&a), of(&b)) {
             reco["heard_seconds"][key] = if x + y == 0.0 { 0.into() } else { (x + y).into() };
         }
+    }
+    if !reco[WINDOW].is_object() && b["reco"][WINDOW].is_object() {
+        reco[WINDOW] = b["reco"][WINDOW].clone();
     }
     meta["reco"] = reco;
     let named = text(&a["title"]).is_some() || a["calendar"].is_object();
@@ -917,16 +939,25 @@ mod tests {
         let list = [event("Планёрка", 0, 30), event("Ретро", 30, 60)];
         let times = (START, START + 31 * 60_000, START + 59 * 60_000);
         let title = |f: &Found| f.0.as_ref().map(|e| e.title.clone());
-        let now = |i: usize| list[i].json();
+        let now = |i: usize| json!({ "calendar": list[i].json() });
         assert_eq!(starts(&list, None, None, (times.0, times.2)), [list[1].start]);
         let (first, second) = events(&list, None, None, &now(0), times);
         assert_eq!((first.is_none(), title(&second)), (true, Some("Ретро".into())));
         // всю запись отнесли ко второй встрече: темы расходятся по местам
         let (first, second) = events(&list, None, None, &now(1), times);
         assert_eq!((first.as_ref().and_then(title), title(&second)), (Some("Планёрка".into()), Some("Ретро".into())));
+        // в окне была другая тема: первой половине встреча по времени не подходит
+        let mut other = now(1);
+        other["reco"] = json!({ "window": { "title": "Разбор аварии", "names": true } });
+        let (first, second) = events(&list, None, None, &other, times);
+        let (found, hint) = first.expect("вторая встреча к первой половине не относится");
+        assert_eq!(
+            (found, hint.map(|e| e.title), title(&second)),
+            (None, Some("Планёрка".into()), Some("Ретро".into()))
+        );
         // одна длинная встреча: второй половине её тему не навязываем
         let long = [event("Обзор", 0, 60)];
-        let (first, second) = events(&long, None, None, &long[0].json(), times);
+        let (first, second) = events(&long, None, None, &json!({ "calendar": long[0].json() }), times);
         assert!(first.is_none() && second.0.is_none());
     }
 }

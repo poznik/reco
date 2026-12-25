@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -46,6 +47,8 @@ public sealed class Rehearsal(string script)
                 note["error"] = $"{e.GetType().Name}: {e.Message} {e.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains("Reco.App"))?.Trim()}";
             }
 
+            // всего и своих данных, остальное — разметка и WinUI
+            note["mb"] = new JsonArray((int)(Environment.WorkingSet >> 20), (int)(GC.GetTotalMemory(false) >> 20));
             if (note.ContainsKey("error"))
             {
                 // дальше шаги опираются на этот
@@ -76,8 +79,13 @@ public sealed class Rehearsal(string script)
     /// <summary>То, что сейчас на экране. Между панелью и окном бывает миг, когда нет ничего.</summary>
     private static FrameworkElement? Root => App.One.Naming is { Open: true } card ? card.Root : App.One.Tray is { Open: true } panel ? panel.Root : App.One.Main?.Content?.As<FrameworkElement>();
 
-    private static async Task Do(JsonNode step, JsonObject note)
+    private async Task Do(JsonNode step, JsonObject note)
     {
+        if (step["wander"] is JsonNode walk)
+        {
+            await Wander(walk, note);
+        }
+
         if (step.Str("open") is { } wish)
         {
             App.One.Obey(Wish.Read(["--home", Hub.Home, .. wish.Split(' ')]));
@@ -179,6 +187,22 @@ public sealed class Rehearsal(string script)
             note["text"] = new JsonArray([.. Words().Select(w => (JsonNode)w)]);
         }
 
+        if (step.Is("collect"))
+        {
+            // что останется после уборки, то и есть утечка
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                await Task.Delay(300);
+            }
+        }
+
+        if (step.Is("cut"))
+        {
+            note["cut"] = new JsonArray([.. Cut().Select(w => (JsonNode)w)]);
+        }
+
         if (step.Str("shot") is { } path)
         {
             await Task.Delay(120);
@@ -186,9 +210,151 @@ public sealed class Rehearsal(string script)
         }
     }
 
+    // ---------- случайные нажатия ----------
+
+    /// <summary>
+    /// Нажимает что попало из того, что на экране, и вводит что попало в поля. Один <c>seed</c> — одна дорога, пока экран тот же.
+    /// </summary>
+    /// <remarks>
+    /// Каждое действие сразу уходит в файл рядом со сценарием: если окно упадёт, последняя строка назовёт виновника.
+    /// <c>skip</c> — части имён, которые нажимать нельзя: скачать модели, включить автозапуск, сохранить ключ.
+    /// Время между действиями измеряет, сколько окно не отвечало.
+    /// </remarks>
+    private async Task Wander(JsonNode walk, JsonObject note)
+    {
+        var random = new Random((int)walk.Num("seed"));
+        var skip = walk["skip"].Items().Select(n => n.ToString()).ToList();
+        var words = walk["words"].Items().Select(n => n.ToString()).ToList();
+        var end = DateTime.Now.AddSeconds(walk.Num("seconds"));
+        var tried = new Dictionary<string, int>();
+        var (count, worst) = (0, 0.0);
+        using var trail = new StreamWriter(script + ".trail", false) { AutoFlush = true };
+        while (DateTime.Now < end)
+        {
+            if (Root?.XamlRoot is null)
+            {
+                await Task.Delay(50);
+                continue;
+            }
+
+            var can = new List<(string What, string Name, UIElement At)>();
+            foreach (var e in Everything(reach: true))
+            {
+                if (Choice(e) is { } choice && !skip.Any(choice.Name.Contains))
+                {
+                    can.Add((choice.What, choice.Name, e));
+                }
+            }
+
+            if (can.Count == 0)
+            {
+                await Task.Delay(50);
+                continue;
+            }
+
+            // редкое чаще: иначе всё время уходит на строки списка
+            var least = can.Min(c => tried.GetValueOrDefault(c.Name));
+            var rare = can.Where(c => tried.GetValueOrDefault(c.Name) <= least + 1).ToList();
+            var from = random.Next(4) == 0 ? can : rare;
+            var (what, name, at) = from[random.Next(from.Count)];
+            tried[name] = tried.GetValueOrDefault(name) + 1;
+            var began = System.Diagnostics.Stopwatch.StartNew();
+            trail.Write($"{DateTime.Now:HH:mm:ss.fff} {what} «{name}»");
+            try
+            {
+                Act(what, at, random, words);
+            }
+            catch (Exception e) when (e is InvalidOperationException or COMException or ArgumentException)
+            {
+                // пока выбирали, кнопка исчезла или выключилась: человек бы промахнулся
+                trail.Write($" мимо: {e.GetType().Name}");
+            }
+
+            // очередь окна пуста, когда до неё дошло самое неважное
+            var free = new TaskCompletionSource();
+            at.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, free.SetResult);
+            await free.Task;
+            var ms = began.Elapsed.TotalMilliseconds;
+            trail.WriteLine($" {Environment.WorkingSet >> 20} МБ {ms:0} мс");
+            worst = Math.Max(worst, ms);
+            count++;
+            // половина нажатий подряд, не дожидаясь ответа на прошлое
+            await Task.Delay(random.Next(2) == 0 ? random.Next(20) : random.Next(60, 500));
+        }
+
+        note["count"] = count;
+        note["names"] = tried.Count;
+        note["worst_ms"] = (int)worst;
+    }
+
+    private static (string What, string Name)? Choice(UIElement e)
+    {
+        try
+        {
+            var name = Name(e);
+            return Kind(e) switch
+            {
+                AutomationControlType.Button or AutomationControlType.MenuItem or AutomationControlType.CheckBox or AutomationControlType.RadioButton
+                    when name.Length > 0 && FrameworkElementAutomationPeer.CreatePeerForElement(e).IsEnabled() => ("нажать", name),
+                AutomationControlType.ComboBox when As<ComboBox>(e) is { IsEnabled: true, Items.Count: > 0 } => ("выбрать", name),
+                AutomationControlType.Edit when As<TextBox>(e) is { IsEnabled: true, IsReadOnly: false } => ("ввести", name),
+                AutomationControlType.Text when name.Length > 20 => ("меню", name),
+                _ => null,
+            };
+        }
+        catch (Exception)
+        {
+            // у служебных частей шаблонов имён нет
+            return null;
+        }
+    }
+
+    private static void Act(string what, UIElement at, Random random, List<string> words)
+    {
+        switch (what)
+        {
+            case "нажать":
+                Press(at);
+                break;
+            case "выбрать":
+                var box = at.As<ComboBox>();
+                box.SelectedIndex = random.Next(box.Items.Count);
+                break;
+            case "ввести":
+                at.Focus(FocusState.Programmatic);
+                at.As<TextBox>().Text = words[random.Next(words.Count)];
+                break;
+            case "меню":
+                FrameworkElementAutomationPeer.CreatePeerForElement(at).ShowContextMenu();
+                break;
+        }
+    }
+
     // ---------- что на экране ----------
 
-    private static IEnumerable<UIElement> Everything()
+    /// <summary>Тексты, которым не хватило места: с многоточием, срезаны рамкой или уходят за край окна.</summary>
+    private static IEnumerable<string> Cut()
+    {
+        foreach (var e in Everything())
+        {
+            if (As<TextBlock>(e) is not { Text.Length: > 0, ActualWidth: > 0 } text)
+            {
+                continue;
+            }
+
+            var at = text.TransformToVisual(Root).TransformPoint(default);
+            var slot = Microsoft.UI.Xaml.Controls.Primitives.LayoutInformation.GetLayoutSlot(text);
+            var why = text.IsTextTrimmed ? "многоточие" : at.X < -1 || at.X + text.ActualWidth > Root!.ActualWidth + 1 ? "край окна"
+                : text.DesiredSize.Width > slot.Width + 1 || text.DesiredSize.Height > slot.Height + 1 ? "рамка" : null;
+            if (why is not null)
+            {
+                yield return $"{why}: {text.Text}";
+            }
+        }
+    }
+
+    /// <summary>Что показано. С <paramref name="reach"/> — только то, до чего дотянется мышь: под диалогом ничего не нажать.</summary>
+    private static IEnumerable<UIElement> Everything(bool reach = false)
     {
         var all = new List<UIElement>();
         void Walk(DependencyObject at)
@@ -209,8 +375,15 @@ public sealed class Rehearsal(string script)
             return all;
         }
 
-        Walk(root);
-        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(screen))
+        var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(screen).ToList();
+        var dialog = reach ? popups.FindIndex(p => p.Child is { } c && As<ContentDialog>(c) is not null) : -1;
+        if (dialog < 0)
+        {
+            Walk(root);
+        }
+
+        // верхние в этом списке первые
+        foreach (var popup in dialog < 0 ? popups : popups.Take(dialog + 1))
         {
             if (popup.Child is { } child)
             {

@@ -69,7 +69,7 @@ fn obey(q: &Value) -> Answer {
     };
     match what {
         "root" => Ok(json!(w.root())),
-        "list" => Ok(library::list(&w.root()).into()),
+        "list" => Ok(library::newest(&w.root(), q["first"].as_u64().map_or(usize::MAX, |n| n as usize)).into()),
         "meeting" => library::meeting(&w.root(), need("id")?).map_err(text),
         "search" => Ok(match q["person"].as_str() {
             Some(person) => library::said(&w.root(), person, need("q")?),
@@ -230,7 +230,7 @@ fn disk(w: &Window) -> Value {
         }
     }
     // сколько звука появляется за день: по встречам последних двух недель
-    let recent = library::list(&root).into_iter().take(200);
+    let recent = library::newest(&root, 200).into_iter();
     let from = Local::from_unix_ms(reco_win::system::unix_ms() - 14 * 86_400_000).iso();
     for m in recent.filter(|m| m["started"].as_str().is_some_and(|s| s[..10] >= from[..10])) {
         seconds += m["seconds"].as_u64().unwrap_or(0);
@@ -273,6 +273,7 @@ mod tests {
         assert_eq!(ask(json!({ "do": "list" }))["error"], "библиотека не открыта");
         assert_eq!(ask(json!({ "do": "open", "home": home }))["ok"], true);
         assert_eq!(ask(json!({ "do": "list" }))["ok"][0]["title"], "Тема");
+        assert_eq!(ask(json!({ "do": "list", "first": 0 }))["ok"], json!([]));
         assert_eq!(ask(json!({ "do": "search", "q": "тем" }))["ok"][0]["title"], true);
         assert_eq!(ask(json!({ "do": "ask", "text": { "do": "state" } }))["error"], "Reco не запущен");
         assert!(ask(json!({ "do": "meeting", "id": "../.." }))["error"].is_string());

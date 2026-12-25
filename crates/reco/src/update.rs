@@ -322,7 +322,7 @@ impl Loop {
         if state != self.saved {
             let path = self.place.updates.join("state.json");
             let temp = path.with_extension("tmp");
-            let done = fs::write(&temp, state.to_string()).and_then(|()| fs::rename(&temp, &path));
+            let done = fs::write(&temp, state.to_string()).and_then(|()| reco_core::files::replace(&temp, &path));
             if let Err(e) = done {
                 journal::warn("update.save_failed", json!({ "text": e.to_string() }));
             }

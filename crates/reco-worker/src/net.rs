@@ -25,6 +25,8 @@ fn config(answer: Duration) -> ConfigBuilder<ureq::typestate::AgentScope> {
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(answer))
+        // начал отвечать и замолчал: без этого очередь ждала бы его час
+        .timeout_per_read(Some(answer))
         .http_status_as_error(false)
         .user_agent("reco")
 }
@@ -53,7 +55,11 @@ pub fn get(agent: &Agent, url: &str, headers: &[(&str, &str)]) -> Res<Value> {
 
 fn read(mut answer: ureq::http::Response<ureq::Body>) -> Res<Value> {
     let status = answer.status().as_u16();
-    let text = answer.body_mut().read_to_string().map_err(|e| offline(&e))?;
+    let text = answer.body_mut().read_to_string().map_err(|e| match e {
+        // связь есть, и новая попытка по этой причине длилась бы вечно
+        ureq::Error::BodyExceedsLimit(_) => Fault::again("answer", "ответ сервиса слишком велик"),
+        e => offline(&e),
+    })?;
     if (200..300).contains(&status) {
         return serde_json::from_str(&text).map_err(|e| Fault::again("answer", format!("ответ не читается: {e}")));
     }
@@ -69,4 +75,46 @@ fn read(mut answer: ureq::http::Response<ureq::Body>) -> Res<Value> {
         429 => Fault::again("limit", format!("исчерпан лимит сервиса: {why}")),
         _ => Fault::again("service", format!("сервис не справился ({status}): {why}")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Сервис, который отвечает одним и тем же и дальше молчит, не закрывая связь.
+    fn service(answer: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut guest, _) = listener.accept().unwrap();
+            let _ = guest.read(&mut [0; 4096]);
+            let _ = guest.write_all(&answer);
+            std::thread::sleep(Duration::from_secs(20));
+        });
+        url
+    }
+
+    fn head(length: usize) -> Vec<u8> {
+        format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n").into_bytes()
+    }
+
+    #[test]
+    fn замолчавший_сервис_очередь_не_держит() {
+        for started in [Vec::new(), head(100), [head(100), b"{\"a\":".to_vec()].concat()] {
+            let from = Instant::now();
+            let fault = get(&agent(Duration::from_secs(1)), &service(started), &[]).unwrap_err();
+            assert!(fault.kind == "offline" && from.elapsed() < Duration::from_secs(5), "{}", fault.text);
+        }
+    }
+
+    #[test]
+    fn огромный_ответ_не_похож_на_обрыв_сети() {
+        let size = 11 << 20;
+        let url = service([head(size), vec![b' '; size]].concat());
+        assert_eq!(get(&agent(Duration::from_secs(10)), &url, &[]).unwrap_err().kind, "answer");
+    }
 }

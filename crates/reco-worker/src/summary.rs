@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use reco_core::journal::{self, Value, json};
+use reco_core::library;
 use reco_core::summary::{About, TEMPLATE, prompt, tidy};
 use reco_core::talk::{self, Names};
 use reco_win::child::Family;
@@ -319,11 +320,23 @@ pub fn run(folder: &Path, job: &Value) -> Res<Value> {
         minutes: meta["duration_seconds"].as_u64().unwrap_or(0) / 60,
         me: names.me().to_owned(),
     };
+    let old = fs::read_to_string(folder.join("summary.md")).ok();
     let template = text(&job["template"]).unwrap_or_else(|| TEMPLATE.into());
     let prompt = prompt(&about, &template, &talk::lines(&segments, &names, false));
     let (summary, via) = answer(job, &prompt, tidy)?;
-    save(folder, "summary.md", &summary)?;
-    Ok(json!({ "via": via, "chars": summary.chars().count() }))
+    // модель думает минуту и дольше, за это время человек успевает подписать голоса
+    let now = Names::read(&read_json(&folder.join("speakers.json")).unwrap_or_default());
+    // а в прежних итогах успевает что-то исправить: новые напишет сервис, а исправленное рукой не вернёт никто
+    let edited = fs::read_to_string(folder.join("summary.md")).ok().filter(|t| !t.trim().is_empty());
+    if let (Some(old), Some(edited)) = (&old, edited)
+        && edited != *old
+        && edited != library::renamed(old, &segments, &names, &now)
+    {
+        return Ok(json!({ "via": via, "kept": true }));
+    }
+    let ready = library::renamed(&summary, &segments, &names, &now);
+    save(folder, "summary.md", &ready)?;
+    Ok(json!({ "via": via, "chars": ready.chars().count(), "renamed": ready != summary }))
 }
 
 /// Короткий настоящий запрос: проверяет вход, ключ и модель.

@@ -26,8 +26,9 @@ public sealed partial class MeetingView
     private readonly ScrollViewer text = new() { HorizontalScrollMode = ScrollMode.Disabled };
     private readonly Border middle = new() { BorderBrush = Paint.Of("divider"), BorderThickness = new Thickness(1, 0, 0, 0) };
     private readonly ItemsRepeater lines;
+    private readonly Rows spoken;
     private readonly Dictionary<int, LineRow> rows = [];
-    private readonly DispatcherQueueTimer clock;
+    private readonly Beat clock;
     private readonly Player player;
     private Status work = new(quiet: false);
     private TextBlock? recClock;
@@ -54,10 +55,9 @@ public sealed partial class MeetingView
         acts = new Acts(shell, list);
         parts = new Parts(shell, list);
         query = list.Query;
-        lines = new ItemsRepeater { ItemTemplate = new Rows(d => Build((Line)d)), Layout = new StackLayout() };
-        clock = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        clock.Interval = TimeSpan.FromMilliseconds(100);
-        clock.Tick += (_, _) => Hub.Safely("проигрыватель", Follow);
+        spoken = new Rows(d => Build((Line)d));
+        lines = new ItemsRepeater { ItemTemplate = spoken, Layout = new StackLayout() };
+        clock = new Beat(100, () => Hub.Safely("проигрыватель", Follow));
         player = new Player(this);
         Grid.SetColumn(middle, 1);
         middle.Child = text;
@@ -143,8 +143,10 @@ public sealed partial class MeetingView
             saveTopic?.Invoke();
         }
 
-        clock.Stop();
+        clock.Drop();
         player.Close();
+        lines.ItemsSource = null;
+        spoken.Drop();
     }
 
     // ---------- раскладка ----------
@@ -284,7 +286,7 @@ public sealed partial class MeetingView
         var day = (DateTime.Today - c.Start.Date).Days is 0 or 1 ? $"{Say.Day(c.Start)}, {Say.DayMonth(c.Start)}" : Say.Cap(Say.DayTitle(c.Start));
         var facts = $"{Hub.AppName(c.App)}  ·  {day}, {end}" + (c.Recording ? "" : $"  ·  {Say.Length(c.Minutes)}") + (c.Imported ? "  ·  из Amanu" : "");
         body.Children.Add(Ui.Columns(8, "auto *", Ui.AppIcon(c.App), Ui.Text(facts, color: "text2")));
-        var people = c.People.Count > 0 ? string.Join(", ", c.People) : c.InCalendar ? "Участники в календаре не указаны" : Hub.Settings.Is("calendar") ? "В календаре встречи на это время нет" : "Участники неизвестны, календарь не подключён";
+        var people = c.People.Count > 0 ? string.Join(", ", c.People) : c.InCalendar ? "Участники в календаре не указаны" : Hub.Settings.Is("calendar") ? Data?.Other.Str("title") is null ? "В календаре встречи на это время нет" : "Этой встречи в календаре нет" : "Участники неизвестны, календарь не подключён";
         body.Children.Add(Ui.Columns(8, "20 *", Ui.Icon(Glyph.People, 14, c.People.Count > 0 ? "text2" : "text3").With(i => i.VerticalAlignment = VerticalAlignment.Top).With(i => i.Margin = new Thickness(0, 3, 0, 0)), Ui.Text(people, color: c.People.Count > 0 ? "text2" : "text3", lines: 3).Mark(query)));
         if (Other() is { } other)
         {
@@ -878,11 +880,20 @@ public sealed partial class MeetingView
 
     public void PlayFrom(double at) => player.PlayFrom(at);
 
-    /// <summary>Отпускает звук: файлы встречи сейчас переедут.</summary>
-    public void Hush()
+    /// <summary>Отпускает звук на время работы с файлами встречи. Удалось — экран встречи уже другой, нет — звук снова доступен.</summary>
+    public async Task<JsonNode?> Hush(Func<Task<JsonNode?>> work)
     {
         clock.Stop();
         player.Close();
+        player.Held = true;
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            player.Held = false;
+        }
     }
 
     public void ShowText()

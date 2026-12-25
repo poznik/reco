@@ -262,13 +262,14 @@ public sealed class SetupPage : IPage
     private Border Load()
     {
         var bar = new ProgressBar { Maximum = 100 };
-        var percent = Ui.Text("", color: "text2", wrap: false);
+        var (what, percent) = (Ui.Text("Скачиваю модели"), Ui.Text("", color: "text2", wrap: false));
         live.Add(() =>
         {
+            what.Text = Hub.Work?["fetch"].Is("waiting") == true ? "Скачивание прервалось, пробую снова" : "Скачиваю модели";
             bar.Value = (Hub.Work?["fetch"].Num("part") ?? 0) * 100;
             percent.Text = Loading ? $"{bar.Value:0} %" : "готово";
         });
-        return Ui.Box(Ui.Column(8, Ui.Columns(8, "* auto", Ui.Text("Скачиваю модели"), percent), bar), 14);
+        return Ui.Box(Ui.Column(8, Ui.Columns(8, "* auto", what, percent), bar), 14);
     }
 
     private void Summary(StackPanel body)

@@ -6,9 +6,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use reco_core::calendar::Event;
+use reco_core::files;
 use reco_core::journal::{self, Value, json};
 use reco_core::library::{self, read_json};
 use reco_core::parts::{self, Found, Report};
@@ -34,15 +34,9 @@ fn fault(text: &str) -> io::Error {
     io::Error::other(text)
 }
 
-/// Перемещает папку. Антивирус и поиск Windows держат свежие файлы доли секунды.
+/// Перемещает папку.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    for _ in 0..30 {
-        match fs::rename(from, to) {
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => std::thread::sleep(Duration::from_millis(100)),
-            other => return other,
-        }
-    }
-    fs::rename(from, to).map_err(|e| match e.raw_os_error() {
+    files::replace(from, to).map_err(|e| match e.raw_os_error() {
         Some(5 | 32) => fault("файлы встречи заняты другой программой, попробуй ещё раз"),
         _ => e,
     })
@@ -235,7 +229,7 @@ fn events(t: &Talk, calendar: &Calendar) -> Option<(Vec<Event>, bool)> {
 fn halves(t: &Talk, calendar: &Calendar, events: &[Event], line: usize) -> io::Result<(Option<Found>, Found)> {
     let at = t.began + parts::place(&t.segments, line)?;
     let app = t.meta["process_family"].as_str();
-    Ok(parts::events(events, calendar.only.as_deref(), app, &t.meta["calendar"], (t.began, at, t.end)))
+    Ok(parts::events(events, calendar.only.as_deref(), app, &t.meta, (t.began, at, t.end)))
 }
 
 /// Что показать до деления: с какой реплики начинается вторая встреча и какие темы у обеих в календаре.

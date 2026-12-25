@@ -37,7 +37,7 @@ public sealed partial class NameCard : Window
     private readonly List<Button> choices = [];
     private string id = "";
     private string title = "";
-    private bool attached;
+    private bool attached, inWindow;
     private RectInt32 widget;
     private int turn;
     private bool above;
@@ -187,6 +187,7 @@ public sealed partial class NameCard : Window
     {
         title = all?["now"].Str("title") ?? "";
         attached = all?["now"]?["event"] is JsonObject;
+        inWindow = all?["now"].Str("window") is not null;
         Draw(all);
         if (own.Text != (keep ?? title))
         {
@@ -290,7 +291,7 @@ public sealed partial class NameCard : Window
             return;
         }
 
-        Change(name.Length > 0 ? "Имя сохранено" : attached ? "Имя снова из календаря" : "Имя убрано", ("title", name));
+        Change(name.Length > 0 ? "Имя сохранено" : attached ? "Имя снова из календаря" : inWindow ? "Имя снова из окна созвона" : "Имя убрано", ("title", name));
     }
 
     private async void Change(string said, (string Key, JsonNode? Value) what)

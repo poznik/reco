@@ -5,8 +5,12 @@
 //! всё, в том числе чужие программы. Поэтому идут оба, запись отстаёт на
 //! [`LOOKBACK_S`] секунд, и выбор успевает сделаться до того, как начало фразы уйдёт
 //! в файл. Звук устройства пишется, только пока звучит сама программа.
+//!
+//! Когда программа открывает второе устройство, например играет сигнал на гарнитуре, Windows на время
+//! до секунды перестаёт отдавать её звук. Такие дыры закрывает захват устройства: шкала времени у них одна.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Range;
 
 use crate::RATE;
 use crate::silence::{AUDIBLE_PEAK, FLOOR};
@@ -22,10 +26,15 @@ const RAMP: usize = RATE as usize / 100;
 const GATE_PEAK: f32 = 0.0003;
 /// Через столько после первого звука программы сверяем с ним захват: 0,5 с.
 const PROOF: u64 = RATE as u64 / 2;
-/// Громкость программы не спрашивали дольше этого — мы её не знаем: 0,5 с.
-const MISSED: u64 = RATE as u64 / 2;
+/// Громкость программы не спрашивали дольше этого — мы её не знаем: 0,2 с. Короче бывают только щелчки,
+/// а «да» и «угу» между двумя вопросами поместились бы целиком.
+const MISSED: u64 = RATE as u64 / 5;
 /// Захват тише, чем показывает Windows, во столько раз (40 дБ) — голоса в нём нет.
 const LOST: f32 = 100.0;
+/// Если рядом Windows не отдала столько звука программы, судить по захвату нельзя: 0,1 с.
+const TORN: u64 = RATE as u64 / 10;
+/// Столько таких сверок подряд пропускаем: захват, где одни дыры, программу тоже не слышит.
+const PATIENCE: u32 = 4;
 /// Столько замеров со звуком устройства ждём, прежде чем писать его целиком.
 const BLIND: u32 = 10;
 
@@ -48,8 +57,14 @@ pub struct CallTrack {
     /// Блоки, в которых программа звучала по данным Windows.
     sounding: BTreeSet<u64>,
     choice: Choice,
+    /// Где захват программы ничего не отдал: номера отсчётов по порядку.
+    holes: VecDeque<Range<u64>>,
+    /// Сколько отсчётов таких дыр закрыто звуком устройства.
+    patched: u64,
     /// Звук программы, который ещё не сверен с захватом: когда начался и его пик.
     unproved: Option<(u64, f32)>,
+    /// Сколько сверок подряд пропущено из-за дыр.
+    torn: u32,
     /// До этого момента захват программы мог ещё не открыться, судить по нему рано.
     settled: u64,
     /// Уровни захватов с прошлого замера.
@@ -69,7 +84,10 @@ impl Default for CallTrack {
             start: 0,
             sounding: BTreeSet::new(),
             choice: Choice::App,
+            holes: VecDeque::new(),
+            patched: 0,
             unproved: None,
+            torn: 0,
             settled: PROOF,
             app_peak: 0,
             output_peak: 0,
@@ -105,6 +123,16 @@ impl CallTrack {
         self.app.extend(pcm);
     }
 
+    /// В последнем звуке программы вместо этих отсчётов стоит тишина: Windows их не отдала.
+    pub fn app_missed(&mut self, holes: Vec<Range<u64>>) {
+        self.holes.extend(holes);
+    }
+
+    /// Сколько отсчётов закрыто звуком устройства с прошлого вопроса.
+    pub fn take_patched(&mut self) -> u64 {
+        std::mem::take(&mut self.patched)
+    }
+
     pub fn push_output(&mut self, pcm: &[i16]) {
         self.output_peak = self.output_peak.max(peak(pcm));
         self.output.extend(pcm);
@@ -135,7 +163,12 @@ impl CallTrack {
             && now >= since + PROOF
         {
             self.unproved = None;
-            if !self.captured(since, loudest) {
+            if self.captured(since, loudest) {
+                self.torn = 0;
+            } else if self.choice == Choice::App && self.missed(since) >= TORN && self.torn < PATIENCE {
+                // звук мог целиком попасть в дыру, а её и так закроет устройство
+                self.torn += 1;
+            } else {
                 self.choice = Choice::Output;
             }
         }
@@ -153,6 +186,12 @@ impl CallTrack {
         let from = since.saturating_sub(PROOF).saturating_sub(self.start) as usize;
         let level = peak(self.app.iter().skip(from));
         level > FLOOR && f32::from(level) / 32768.0 * LOST >= loudest
+    }
+
+    /// Сколько отсчётов Windows не отдала около момента `since` и позже.
+    fn missed(&self, since: u64) -> u64 {
+        let from = since.saturating_sub(PROOF);
+        self.holes.iter().map(|h| h.end.saturating_sub(h.start.max(from))).sum()
     }
 
     /// Отдаёт готовую часть дорожки.
@@ -178,10 +217,35 @@ impl CallTrack {
     }
 
     fn is_open(&self, block: u64) -> bool {
-        self.choice != Choice::Output || self.sounding.range(block.saturating_sub(HOLD)..=block + HOLD).next().is_some()
+        self.choice != Choice::Output || self.sounds(block)
+    }
+
+    /// Звучала ли программа рядом с этим блоком по данным Windows.
+    fn sounds(&self, block: u64) -> bool {
+        self.sounding.range(block.saturating_sub(HOLD)..=block + HOLD).next().is_some()
+    }
+
+    /// Закрывает дыры ближайших `len` отсчётов звуком устройства.
+    fn patch(&mut self, len: usize) {
+        let (start, end) = (self.start, self.start + len as u64);
+        let sounds = self.choice == Choice::App && self.sounds(start / BLOCK as u64);
+        while let Some(hole) = self.holes.front().filter(|h| h.start < end).cloned() {
+            let (from, to) = (hole.start.max(start) - start, hole.end.min(end).max(start) - start);
+            if sounds {
+                for i in from as usize..(to as usize).min(self.output.len()) {
+                    self.app[i] = self.output[i];
+                    self.patched += 1;
+                }
+            }
+            if hole.end > end {
+                break;
+            }
+            self.holes.pop_front();
+        }
     }
 
     fn block(&mut self, len: usize, out: &mut Vec<i16>) {
+        self.patch(len);
         let block = self.start / BLOCK as u64;
         let (open, next) = (self.is_open(block), self.is_open(block + 1));
         let from = out.len();
@@ -311,6 +375,69 @@ mod tests {
         assert_eq!((choice, at(&pcm, 4_000)), (Choice::Output, 9_000));
     }
 
+    /// Блок `b` Windows не отдала.
+    fn hole(b: usize) -> Vec<Range<u64>> {
+        std::iter::once((b * BLOCK) as u64..((b + 1) * BLOCK) as u64).collect()
+    }
+
+    #[test]
+    fn дыру_в_захвате_закрывает_устройство() {
+        // программа говорит первые 6 секунд, с 3-й по 4-ю Windows её звук не отдала. Музыка играет всё время
+        let (mut t, mut out) = (CallTrack::default(), Vec::new());
+        for b in 0..100 {
+            let missed = (30..40).contains(&b) || (80..90).contains(&b);
+            t.push_app(&[if missed || b >= 60 { 0 } else { 500 }; BLOCK]);
+            if missed {
+                t.app_missed(hole(b));
+            }
+            t.push_output(&[if b < 60 { 520 } else { 9_000 }; BLOCK]);
+            let now = ((b + 1) * BLOCK) as u64;
+            t.heard(now - 1, if b < 60 { 0.02 } else { 0.0 }, true);
+            t.commit(now, &mut out);
+        }
+        t.finish(&mut out);
+        assert_eq!((t.choice(), out.len()), (Choice::App, 10 * SEC));
+        assert_eq!((at(&out, 2_900), at(&out, 3_050), at(&out, 3_950), at(&out, 4_050)), (500, 520, 520, 500));
+        // программа молчала, и дыра остаётся тишиной: музыка в запись не попадает
+        assert!((6_000..10_000).step_by(50).all(|ms| at(&out, ms) == 0), "попала музыка");
+        assert_eq!(t.take_patched(), SEC as u64);
+    }
+
+    #[test]
+    fn дыра_не_повод_уйти_с_захвата_программы() {
+        // голос раз в секунду по 0,2 с; сигнал с другого устройства целиком пришёлся на дыру в захвате
+        let run = |torn: &dyn Fn(usize) -> bool| {
+            let (mut t, mut out) = (CallTrack::default(), Vec::new());
+            for b in 0..200 {
+                let voice = b % 10 >= 8;
+                let level = |on: bool, v: i16| [if on { v } else { 0 }; BLOCK];
+                t.push_app(&level(voice && !torn(b), 300));
+                if torn(b) {
+                    t.app_missed(hole(b));
+                }
+                t.push_output(&level(voice, 310));
+                let now = ((b + 1) * BLOCK) as u64;
+                t.heard(
+                    now - 1,
+                    if (49..52).contains(&b) {
+                        0.5
+                    } else if voice {
+                        0.01
+                    } else {
+                        0.0
+                    },
+                    true,
+                );
+                t.commit(now, &mut out);
+            }
+            t.finish(&mut out);
+            (t.choice(), (0..20).all(|s| at(&out, s * 1_000 + 950) >= 300))
+        };
+        assert_eq!(run(&|b| (47..57).contains(&b)), (Choice::App, true));
+        // одни дыры: захват программу не слышит, и голос берётся с устройства
+        assert_eq!(run(&|_| true), (Choice::Output, true));
+    }
+
     #[test]
     fn зависание_записи_не_вырезает_речь() {
         let (mut t, mut out) = (CallTrack::default(), Vec::new());
@@ -327,6 +454,25 @@ mod tests {
         t.finish(&mut out);
         assert!((1_000..12_500).step_by(50).all(|ms| at(&out, ms) == 700), "речь вырезана");
         assert_eq!((out.len(), at(&out, 15_000)), (20 * SEC, 0));
+    }
+
+    #[test]
+    fn короткое_слово_между_двумя_вопросами_цело() {
+        // Windows отвечала 0,4 с, и громкость спросили до слова и сразу после него
+        let (mut t, mut out) = (CallTrack::default(), Vec::new());
+        for b in 0..150 {
+            let word = b < 20 || (100..103).contains(&b);
+            t.push_app(&[0; BLOCK]);
+            t.push_output(&[if word { 700 } else { 0 }; BLOCK]);
+            if !(100..103).contains(&b) {
+                let now = ((b + 1) * BLOCK) as u64;
+                t.heard(now - 1, if word { 0.02 } else { 0.0 }, true);
+                t.commit(now, &mut out);
+            }
+        }
+        t.finish(&mut out);
+        assert_eq!(t.choice(), Choice::Output);
+        assert!((10_000..10_300).step_by(50).all(|ms| at(&out, ms) == 700), "слово вырезано");
     }
 
     #[test]

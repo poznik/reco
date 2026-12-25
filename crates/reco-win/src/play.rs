@@ -58,6 +58,13 @@ impl Player {
         unsafe { self.client.Stop() }
     }
 
+    /// Забывает звук, который ещё не прозвучал. Устройство остаётся открытым: наушники Bluetooth
+    /// открываются до двух секунд, и всё это время тихо.
+    pub fn clear(&mut self) -> Result<()> {
+        self.stop()?;
+        unsafe { self.client.Reset() }
+    }
+
     /// Сколько отсчётов уже отдано, но ещё не прозвучало.
     pub fn queued(&self) -> u32 {
         unsafe { self.client.GetCurrentPadding().unwrap_or(0) }

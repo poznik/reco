@@ -237,7 +237,7 @@ fn work(w: &Work) -> Value {
     json!({
         "now": now, "waiting": w.waiting, "texts": w.texts, "later": w.later, "stuck": w.stuck, "lacking_mb": w.lacking_mb,
         "people_mb": w.people_mb,
-        "fetch": { "ids": w.fetch.ids, "part": w.fetch.part, "failed": w.fetch.failed }, "import": w.import,
+        "fetch": { "ids": w.fetch.ids, "part": w.fetch.part, "waiting": w.fetch.waiting, "failed": w.fetch.failed }, "import": w.import,
     })
 }
 

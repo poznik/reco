@@ -12,7 +12,18 @@ $voices = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices
 $synth = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
 foreach ($line in (Get-Content -Raw -Encoding UTF8 $List | ConvertFrom-Json)) {
     $voice = $voices | Where-Object { $_.DisplayName -like "*$($line.voice)*" } | Select-Object -First 1
-    if (-not $voice) { throw "нет голоса $($line.voice)" }
+    if (-not $voice) {
+        # английские голоса бывают только у старого движка
+        Add-Type -AssemblyName System.Speech
+        $old = New-Object System.Speech.Synthesis.SpeechSynthesizer
+        $name = $old.GetInstalledVoices().VoiceInfo.Name | Where-Object { $_ -like "*$($line.voice)*" } | Select-Object -First 1
+        if (-not $name) { throw "нет голоса $($line.voice)" }
+        $old.SelectVoice($name)
+        $old.SetOutputToWaveFile($line.file)
+        $old.Speak($line.text)
+        $old.Dispose()
+        continue
+    }
     $synth.Voice = $voice
     $text = [System.Security.SecurityElement]::Escape($line.text)
     $ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='$($voice.Language)'><prosody pitch='$($line.pitch)' rate='$($line.rate)'>$text</prosody></speak>"

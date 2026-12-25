@@ -11,6 +11,7 @@ import atexit
 import ctypes
 import json
 import math
+import os
 import pathlib
 import random
 import re
@@ -24,7 +25,7 @@ from http.server import ThreadingHTTPServer
 import analyze
 from check_capture import BIN, WORK, app, call, run
 from check_processing import MODELS, Calendar, Service, models
-from check_tray import Reco, event, looks, named, user32, widget
+from check_tray import Reco, ask, event, looks, named, user32, widget
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 UI = str(BIN / "ui/reco-ui.exe")
@@ -34,6 +35,8 @@ HEADS = {"about": "О чём была встреча", "points": "Ключевы
 
 def mock():
     """Данные макета."""
+    if ready := os.environ.get("RECO_MOCK"):  # на ПК без node
+        return json.loads(pathlib.Path(ready).read_text("utf-8"))
     code = ("const fs=require('fs'),vm=require('vm'),c={};vm.createContext(c);"
             "vm.runInContext(fs.readFileSync(process.argv[1],'utf8')+';globalThis.A={m:MEETINGS,a:APPS,today:TODAY,pairs:PAIRS}',c);"
             "process.stdout.write(JSON.stringify(c.A))")
@@ -160,7 +163,7 @@ def rehearse(reco, *steps, first="--main", ui=UI):
     assert not bad, "; ".join(bad)
     assert code == 0 and reco.events("window.closed"), f"окно закрылось с кодом {code}"
     healthy(reco)
-    return [s for s in log if "text" in s]
+    return [s for s in log if "text" in s or "cut" in s]
 
 
 def words(shot):
@@ -615,6 +618,28 @@ def closing(name, first):
     return f"{left[0]} и через 2 с {left[1]}, время записи стоит на {clock[0]}", one
 
 
+def waiting():
+    """Встреча без расшифровки говорит, чего ждёт: во время созвона Reco не расшифровывает. Моделей нет, поэтому ждёт она и после."""
+    exe = app("waiting")
+    reco = home("waiting", apps=[exe.name], process=True, know=False, summary=None)
+    calls = []
+    later = threading.Timer(4, lambda: calls.append(call(exe, 6)))
+    later.start()
+    look = {"shot": str(SHOTS / "l1-ждёт-созвона.png")} if SHOTS else {}
+    before, during, after = [words(s) for s in rehearse(
+        reco, {"size": [1440, 900], "open": f"--meeting {reco.names['m02']}", "until": "Ждёт расшифровки", "read": True},
+        {"until": "Начну после созвона", "wait": 1200, "read": True, **look},
+        {"gone": "Начну после созвона"}, {"until": "Ждёт расшифровки", "wait": 1200, "read": True})]
+    idle, busy = "Ждёт расшифровки", "Начну после созвона"
+    assert before.count(idle) >= 2 and busy not in before, before  # строка списка и открытая встреча
+    assert during.count(busy) == before.count(idle) and idle not in during, during
+    assert after.count(idle) >= before.count(idle) and busy not in after, after
+    later.join()
+    calls[0].kill()
+    reco.quit()
+    return f"подпись сменилась в {during.count(busy)} местах и вернулась"
+
+
 def closing_panel():
     said, seen = closing("closing-panel", "--panel 1500,1000")
     assert "Микрофон" not in seen and "Стоп" in seen and "Не сохранять эту встречу" in seen, seen
@@ -745,7 +770,7 @@ def naming():
 
 
 CHECKS = {"имя с виджета": naming, "поиск": search, "проигрыватель": play, "настройки": settings, "выбор модели": choosing, "первая настройка": setup, "календари": calendars,
-          "из трея": tray, "отсчёт в панели": closing_panel, "отсчёт в окне": closing_window}
+          "из трея": tray, "отсчёт в панели": closing_panel, "отсчёт в окне": closing_window, "ждёт созвона": waiting}
 # меню закрывается, когда вперёд выходит другое окно, а окна проверок делают это сами: эти идут по одному
 MENUS = {"правки": edits, "корзина": trash, "экспорт": export, "голоса": voices, "панель": panel, "разделить": split, "объединить": merge}
 # память и скорость меряем без соседей
@@ -830,6 +855,7 @@ LOOK = {
         {"theme": "dark", "shot": "j3-тёмная"}, {"press": "Объединить", "wait": 900, "shot": "j4-готово"}, {"press": "Вернуть", "wait": 900}, pair="torn"),
     "голоса": voices,
     "запись": look_call,
+    "ждёт созвона": waiting,
     "панель": lambda: shots(
         "look-panel", {"wait": 900, "shot": "f1-ждёт"}, {"press": "Не записывать до…", "wait": 300}, {"press": "До конца дня", "wait": 700, "shot": "f3-тишина"},
         first="--panel 1500,1000"),

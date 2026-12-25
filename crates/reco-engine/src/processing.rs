@@ -20,7 +20,7 @@ use reco_core::journal::{self, Value, json};
 use reco_core::parts::Found;
 use reco_core::settings::{Processing, Settings};
 use reco_core::stages::{self, Step, Task, Want};
-use reco_core::{library, models, people};
+use reco_core::{library, models, people, topic};
 use reco_win::child::Family;
 use reco_win::system::{Local, unix_ms, unix_now};
 
@@ -82,6 +82,8 @@ pub struct Fetch {
     pub ids: Vec<String>,
     /// Готовая часть первой, от 0 до 1.
     pub part: f64,
+    /// Связь прервалась, следующая попытка скоро.
+    pub waiting: bool,
     /// Что не скачалось и почему.
     pub failed: Option<(String, String)>,
 }
@@ -598,7 +600,7 @@ impl Queue {
         fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
         // вывод показываем в окне, поэтому он нужен отдельно от остальных
         let path = logs.join(format!("hook-{}.txt", std::process::id()));
-        let result = run_hook(&path, &self.shared.home, run, folder, &data, limit);
+        let result = run_hook(&path, &self.shared.home, run, folder, &data, limit, || ());
         let output = String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned();
         let _ = fs::remove_file(&path);
         let ms = started.elapsed().as_millis() as u64;
@@ -628,7 +630,7 @@ impl Queue {
 struct Loop<'a> {
     shared: &'a Arc<Shared>,
     inbox: Receiver<Order>,
-    hooks: Sender<(&'static str, PathBuf, Option<Value>)>,
+    hooks: Sender<Occasion>,
     recording: bool,
     /// О том, что модели не скачаны, уже сказали.
     asked_models: bool,
@@ -662,6 +664,7 @@ struct Look {
 impl Loop<'_> {
     fn run(mut self) {
         let (mut swept, mut known): (Option<Instant>, Option<Processing>) = (None, None);
+        self.owed_hooks();
         while !self.shared.quit.load(Ordering::SeqCst) {
             let plan = self.plan();
             if known.as_ref() != Some(&plan) {
@@ -736,31 +739,72 @@ impl Loop<'_> {
     }
 
     fn hook(&self, event: &'static str, folder: &Path, more: Option<Value>) {
-        let _ = self.hooks.send((event, folder.to_owned(), more));
+        // начало записи не повторяем: после запуска оно уже никому не нужно
+        if event != "recording.started" && folder.is_dir() && self.plan().hooks.iter().any(|h| h.event == event) {
+            let owed = json!({ "event": event, "more": more });
+            let kept = stages::update(folder, |all| {
+                let list = all.entry(OWED).or_insert_with(|| json!([]));
+                if let Some(list) = list.as_array_mut().filter(|l| !l.contains(&owed)) {
+                    list.push(owed);
+                }
+            });
+            if let Err(e) = kept {
+                journal::error(
+                    "hook.failed",
+                    json!({ "event": event, "folder": name_of(folder), "text": e.to_string() }),
+                );
+            }
+        }
+        let _ = self.hooks.send(Occasion { event: event.into(), folder: folder.to_owned(), more, from: 0 });
+    }
+
+    /// Хуки, до которых не дошла очередь в прошлый раз: Reco закрыли или он погиб.
+    fn owed_hooks(&self) {
+        for entry in fs::read_dir(self.meetings()).into_iter().flatten().flatten() {
+            let folder = entry.path();
+            for owed in stages::state(&folder)[OWED].as_array().into_iter().flatten() {
+                let Some(event) = owed["event"].as_str() else { continue };
+                journal::info("hook.again", json!({ "event": event, "folder": name_of(&folder) }));
+                let more = Some(owed["more"].clone()).filter(Value::is_object);
+                let from = owed["from"].as_u64().unwrap_or(0) as usize;
+                let _ = self.hooks.send(Occasion { event: event.to_owned(), folder: folder.clone(), more, from });
+            }
+        }
     }
 
     fn obey(&mut self, order: Order) {
         match order {
             Order::Recording(on) => self.recording = on,
             Order::Event(e) => {
-                self.hook(e.name, &e.folder, None);
-                self.recognize(&e.folder, e.app.as_deref(), e.name == "recording.started");
+                let mut live = (e.name != "recording.stopped").then(unix_ms);
+                if let Some((topic, began)) = &e.topic {
+                    live = Some(*began);
+                    match library::set_topic(&e.folder, topic) {
+                        Ok(true) => (self.shared.changed)(),
+                        // запись уже закрыта, со своей темой её разберёт `recording.stopped`
+                        Ok(false) => return,
+                        Err(error) => {
+                            let line = json!({ "folder": name_of(&e.folder), "text": error.to_string() });
+                            return journal::error("call.topic_failed", line);
+                        }
+                    }
+                } else {
+                    self.hook(e.name, &e.folder, None);
+                }
+                self.recognize(&e.folder, e.app.as_deref(), live);
             }
             Order::Look | Order::Quit => {}
             Order::Retry => self.retry(),
-            Order::Calendar(folder) => self.recognize(&folder, None, false),
+            Order::Calendar(folder) => self.recognize(&folder, None, None),
             Order::Updated(folder) => self.hook("meeting.updated", &folder, None),
         }
     }
 
     /// Новые встречи раньше старых: их ждут.
     fn folders(&self) -> Vec<PathBuf> {
-        let list = fs::read_dir(self.meetings()).into_iter().flatten().flatten();
-        let held = guard(&self.shared.held).clone();
-        let free = |p: &PathBuf| p.is_dir() && !held.contains(&name_of(p));
-        let mut folders: Vec<PathBuf> = list.map(|e| e.path()).filter(free).collect();
-        folders.sort_by(|a, b| b.cmp(a));
-        folders
+        let (root, held) = (self.meetings(), guard(&self.shared.held).clone());
+        let free = library::ids(&root).into_iter().filter(|id| !held.contains(id));
+        free.map(|id| root.join(id)).filter(|p| p.is_dir()).collect()
     }
 
     fn look(&mut self, plan: &Processing) -> Look {
@@ -864,12 +908,15 @@ impl Loop<'_> {
                 saved
             }
             End::Done(result) => {
+                let kept = result["kept"] == true;
                 journal::info("process.done", with(json!({ "ms": ms, "result": result })));
                 self.hook(if task == Task::Text { "transcript.ready" } else { "summary.ready" }, folder, None);
                 let cleared = stages::done(folder, task);
                 if task == Task::Summary || plan.summary_via().is_none() {
                     let title = if task == Task::Text {
                         "Расшифровка готова"
+                    } else if kept {
+                        "Итоги не заменены: ты их исправил"
                     } else {
                         "Итоги готовы"
                     };
@@ -989,15 +1036,15 @@ impl Loop<'_> {
 
     // ---------- календарь ----------
 
-    /// Ищет встречу для записи. `live` — запись только началась.
-    fn recognize(&mut self, folder: &Path, app: Option<&str>, live: bool) {
+    /// Ищет встречу для записи. `live` — она ещё идёт и началась в это время.
+    fn recognize(&mut self, folder: &Path, app: Option<&str>, live: Option<u64>) {
         let calendar = guard(&self.shared.settings).calendar();
         if !calendar.on || !folder.is_dir() || library::is_picked(folder) {
             return;
         }
         let now = unix_ms();
-        let Some((app, start, end)) = (if live { Some((app.map(str::to_owned), now, None)) } else { times(folder) })
-        else {
+        let live = live.map(|start| (app.map(str::to_owned), start, None));
+        let Some((app, start, end)) = live.or_else(|| times(folder)) else {
             return;
         };
         match wincal::events(start - DAY / 2, end.unwrap_or(now) + DAY / 2) {
@@ -1084,10 +1131,14 @@ fn attach(
     start: u64,
     end: Option<u64>,
 ) -> bool {
-    let (best, other) = calendar::pick(events, only, app, start, end);
+    let topic = library::topic(folder);
+    let (best, other) = calendar::pick(events, only, app, topic.as_ref(), start, end);
+    let by = topic.as_ref().map(|t| best.as_ref().is_some_and(|e| topic::alike(&t.text, e).is_some()));
     journal::info(
         "calendar.matched",
         json!({ "folder": name_of(folder), "found": best.is_some(), "second": other.is_some(), "live": end.is_none(),
+            // была ли тема в окне и по ней ли выбрано; сама тема в журнал не идёт
+            "topic": topic.as_ref().map(|t| if t.names { "window" } else { "browser" }), "by_topic": by,
             "people": best.as_ref().map(|e| e.people.len()), "candidates": events.len(),
             "shift_min": best.as_ref().map(|e| (start as i64 - e.start as i64) / 60_000) }),
     );
@@ -1134,10 +1185,12 @@ fn fetch(shared: &Arc<Shared>, orders: &Sender<Order>) {
                     shared.warn("Модели не скачались", &format!("{text}. Скачанное сохранено, попробуй ещё раз."));
                     return;
                 };
+                shared.show(|w| w.fetch.waiting = true);
                 let started = Instant::now();
                 while started.elapsed() < Duration::from_secs(wait) && !stop() {
                     std::thread::sleep(Duration::from_millis(200));
                 }
+                shared.show(|w| w.fetch.waiting = false);
             }
             End::Dropped => {}
         }
@@ -1244,22 +1297,64 @@ fn forget(folder: &Path, days: u64, want: Want) {
     }
 }
 
+/// Повод для хука.
+struct Occasion {
+    event: String,
+    folder: PathBuf,
+    /// Подробности для самого хука.
+    more: Option<Value>,
+    /// С какого хука продолжать: прежние запущены до перезапуска Reco.
+    from: usize,
+}
+
+/// Поле служебного файла: события, хуки которых ещё не запущены.
+const OWED: &str = "hooks";
+
+impl Occasion {
+    /// Запущено `count` хуков из `total`. Начатый хук закончит и без Reco, поэтому повторять его не нужно.
+    fn begun(&self, count: usize, total: usize) {
+        if stages::state(&self.folder)[OWED].is_null() {
+            return;
+        }
+        let is_this = |o: &Value| o["event"] == *self.event && o["more"] == json!(self.more);
+        let done = stages::update(&self.folder, |all| {
+            let Some(list) = all.get_mut(OWED).and_then(Value::as_array_mut) else { return };
+            if count < total {
+                list.iter_mut().filter(|o| is_this(o)).for_each(|o| o["from"] = count.into());
+            } else {
+                list.retain(|o| !is_this(o));
+            }
+            if list.is_empty() {
+                all.remove(OWED);
+            }
+        });
+        if let Err(e) = done {
+            let line = json!({ "event": self.event, "folder": name_of(&self.folder), "text": e.to_string() });
+            journal::error("hook.failed", line);
+        }
+    }
+}
+
 /// Выполняет хуки по одному, в порядке событий.
-fn run_hooks(shared: &Shared, list: &Receiver<(&'static str, PathBuf, Option<Value>)>) {
-    while let Ok((event, folder, more)) = list.recv() {
+fn run_hooks(shared: &Shared, list: &Receiver<Occasion>) {
+    while let Ok(occasion) = list.recv() {
+        let Occasion { event, folder, more, from } = &occasion;
         let plan = guard(&shared.settings).processing();
-        for hook in plan.hooks.iter().filter(|h| h.event == event) {
+        let own: Vec<_> = plan.hooks.iter().filter(|h| h.event == *event).collect();
+        for (n, hook) in own.iter().enumerate().skip(*from) {
             let mut data =
-                json!({ "event": event, "session": folder, "folder": name_of(&folder), "at": Local::now().iso() });
+                json!({ "event": event, "session": folder, "folder": name_of(folder), "at": Local::now().iso() });
             if let (Some(data), Some(more)) = (data.as_object_mut(), more.as_ref().and_then(Value::as_object)) {
                 data.extend(more.clone());
             }
             let started = Instant::now();
             let path = shared.home.join("logs").join("hooks.txt");
             let result =
-                run_hook(&path, &shared.home, &hook.run, &folder, &data, Duration::from_secs(plan.hook_seconds));
+                run_hook(&path, &shared.home, &hook.run, folder, &data, Duration::from_secs(plan.hook_seconds), || {
+                    occasion.begun(n + 1, own.len());
+                });
             let mut line =
-                json!({ "event": event, "folder": name_of(&folder), "ms": started.elapsed().as_millis() as u64 });
+                json!({ "event": event, "folder": name_of(folder), "ms": started.elapsed().as_millis() as u64 });
             match result {
                 Ok(code) => {
                     line["code"] = code.into();
@@ -1271,6 +1366,8 @@ fn run_hooks(shared: &Shared, list: &Receiver<(&'static str, PathBuf, Option<Val
                 }
             }
         }
+        // хук мог и не запуститься
+        occasion.begun(own.len(), own.len());
     }
 }
 
@@ -1280,8 +1377,16 @@ fn hook_line(run: &str, folder: &Path) -> String {
     run.replace("\"{session}\"", "{session}").replace("{session}", &path)
 }
 
-/// `path` — файл для вывода: он бывает любым, поэтому лежит отдельно от журнала.
-fn run_hook(path: &Path, home: &Path, run: &str, folder: &Path, data: &Value, limit: Duration) -> Result<i32, String> {
+/// `path` — файл для вывода: он бывает любым, поэтому лежит отдельно от журнала. `begun` — хук запущен.
+fn run_hook(
+    path: &Path,
+    home: &Path,
+    run: &str,
+    folder: &Path,
+    data: &Value,
+    limit: Duration,
+    begun: impl FnOnce(),
+) -> Result<i32, String> {
     let text = |e: std::io::Error| e.to_string();
     fs::create_dir_all(home.join("logs")).map_err(text)?;
     if path.metadata().is_ok_and(|m| m.len() > HOOK_LOG) {
@@ -1301,6 +1406,7 @@ fn run_hook(path: &Path, home: &Path, run: &str, folder: &Path, data: &Value, li
         // хук не обязан читать описание события
         let _ = writeln!(input, "{data}");
     }
+    begun();
     let started = Instant::now();
     loop {
         if let Some(status) = family.child.try_wait().map_err(text)? {

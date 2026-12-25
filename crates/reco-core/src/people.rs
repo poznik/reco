@@ -311,21 +311,18 @@ pub fn restore(root: &Path, changed: &Value) -> io::Result<Vec<String>> {
 
 /// «Нет»: в этой встрече этот голос — не он. `on: false` отменяет отказ.
 pub fn refuse(folder: &Path, voice: &str, name: &str, on: bool) -> io::Result<()> {
-    let mut not = stages::state(folder)["not"].take();
-    if !not.is_object() {
-        not = json!({});
-    }
-    let mut list = not[voice].as_array().cloned().unwrap_or_default();
+    let mut not = stages::state(folder)["not"].as_object().cloned().unwrap_or_default();
+    let mut list = not.get(voice).and_then(Value::as_array).cloned().unwrap_or_default();
     list.retain(|n| n != name);
     if on {
         list.push(name.into());
     }
     if list.is_empty() {
-        not.as_object_mut().map(|m| m.remove(voice));
+        drop(not.remove(voice))
     } else {
-        not[voice] = list.into();
+        drop(not.insert(voice.into(), list.into()))
     }
-    keep(folder, "not", if not == json!({}) { Value::Null } else { not })
+    keep(folder, "not", if not.is_empty() { Value::Null } else { not.into() })
 }
 
 /// Люди, которых Reco узнаёт: имя, сколько встреч, когда последняя и фраза, чтобы послушать.
@@ -361,6 +358,11 @@ fn phrase(folder: &Path, voice: &str) -> Option<Value> {
     Some(json!({ "id": folder.file_name()?.to_string_lossy(), "start": best.start, "end": best.end }))
 }
 
+/// Отпечаток голоса в служебной записи встречи.
+fn print_of<'a>(all: &'a mut Map<String, Value>, voice: &str) -> Option<&'a mut Value> {
+    all.get_mut("prints")?.get_mut("voices")?.get_mut(voice)
+}
+
 /// Забывает голос: отпечатки человека удаляются во всех встречах, имена остаются.
 /// Ответ — удалённое, его возвращает [`remember`].
 pub fn forget(root: &Path, name: &str) -> io::Result<Value> {
@@ -368,9 +370,9 @@ pub fn forget(root: &Path, name: &str) -> io::Result<Value> {
     for room in rooms(root) {
         let folder = root.join(&room.id);
         for v in room.voices.iter().filter(|v| v.name.as_deref() == Some(name) && v.print.is_some()) {
-            let old = stages::state(&folder)["prints"]["voices"][&v.n].take();
+            let old = stages::state(&folder)["prints"]["voices"][&v.n].clone();
             stages::update(&folder, |all| {
-                if let Some(print) = all["prints"]["voices"][&v.n].as_object_mut() {
+                if let Some(print) = print_of(all, &v.n).and_then(Value::as_object_mut) {
                     print.remove("v");
                 }
             })?;
@@ -389,7 +391,7 @@ pub fn remember(root: &Path, removed: &Value) -> io::Result<()> {
         }
         stages::update(&folder, |all| {
             // за это время встречу могли расшифровать заново, тогда номера голосов другие
-            if let Some(print) = all.get_mut("prints").and_then(|p| p["voices"].get_mut(voice)) {
+            if let Some(print) = print_of(all, voice) {
                 *print = r["print"].clone();
             }
         })?;

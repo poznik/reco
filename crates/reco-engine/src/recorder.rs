@@ -25,7 +25,7 @@ use reco_win::system::{Com, Signal, now, unix_ms, usage};
 use serde_json::{Value, json};
 
 use crate::Res;
-use crate::store::{self, Folder, Length, name_of};
+use crate::store::{Folder, Length, name_of};
 
 const MS: i64 = TICKS_PER_SEC / 1000;
 /// Как часто забираем и кодируем звук. Буфер Windows для микрофона вмещает секунду.
@@ -59,6 +59,13 @@ pub struct Options {
     pub fail_at: u32,
     /// Предупреждать, когда свободного места меньше.
     pub min_free_mb: u64,
+    /// Перерыв в работе дольше этого — компьютер спал, и встреча на нём кончается.
+    ///
+    /// Короткий сон остаётся в записи тишиной. Долгий ею не закрыть: 8 часов тишины заняли бы 14 ГБ памяти,
+    /// а сервер созвона к этому времени участника уже отключил.
+    pub asleep_ms: u64,
+    /// Микрофон отпущен, а программа столько времени только слушает чужой звук: созвон кончился.
+    pub listens_ms: u64,
 }
 
 impl Default for Options {
@@ -72,6 +79,8 @@ impl Default for Options {
             stall_ms: 0,
             fail_at: 0,
             min_free_mb: 500,
+            asleep_ms: 120_000,
+            listens_ms: 60_000,
         }
     }
 }
@@ -196,6 +205,8 @@ pub struct Ended {
     pub call_dead: bool,
     /// Папка встречи, если запись сохранена.
     pub folder: Option<PathBuf>,
+    /// Закрыть не вышло, запись осталась с меткой.
+    pub unsaved: bool,
 }
 
 type Res2<T> = Result<T, String>;
@@ -210,6 +221,8 @@ struct Finished {
     details: Value,
     warnings: Vec<String>,
     call_dead: bool,
+    /// Закончилась сама: компьютер уснул.
+    slept: bool,
 }
 
 fn announce(target: &Target, mic: &str, folder: &Path, sound: &Sound) {
@@ -222,6 +235,8 @@ fn announce(target: &Target, mic: &str, folder: &Path, sound: &Sound) {
 
 /// Сохраняет закрытую запись или удаляет её.
 fn save(f: Finished, tail_ms: u64, keep: bool, reason: &str) -> Res<Ended> {
+    // тишину после созвона считали по часам, и сон попал бы в неё целиком
+    let (tail_ms, reason) = if f.slept { (0, "computer-slept") } else { (tail_ms, reason) };
     let duration = f.length_ms.saturating_sub(tail_ms);
     journal::info(
         "call.ended",
@@ -235,7 +250,7 @@ fn save(f: Finished, tail_ms: u64, keep: bool, reason: &str) -> Res<Ended> {
         } else {
             "слишком коротко, запись удалена"
         };
-        return Ok(Ended { text: text.into(), call_dead: f.call_dead, folder: None });
+        return Ok(Ended { text: text.into(), call_dead: f.call_dead, folder: None, unsaved: false });
     }
     let path = f.folder.path.clone();
     let mut text = format!("{:.1} с, {}", duration as f64 / 1000.0, path.display());
@@ -243,7 +258,7 @@ fn save(f: Finished, tail_ms: u64, keep: bool, reason: &str) -> Res<Ended> {
         text.push_str(&format!("\n          ! {w}"));
     }
     f.folder.commit(f.ended, Length { ms: duration, paused_ms: f.paused_ms }, reason, &f.source, f.details)?;
-    Ok(Ended { text, call_dead: f.call_dead, folder: Some(path) })
+    Ok(Ended { text, call_dead: f.call_dead, folder: Some(path), unsaved: false })
 }
 
 impl Recording {
@@ -310,7 +325,7 @@ impl Recording {
         self.shared.away.store(!on, Ordering::Relaxed);
     }
 
-    /// Поток записи остановился сам, значит, случилась ошибка.
+    /// Поток записи остановился сам: случилась ошибка или компьютер спал.
     pub fn failed(&self) -> bool {
         self.thread.is_finished()
     }
@@ -361,20 +376,21 @@ impl Recording {
         self.path = path;
         let ended = save(before, 0, keep, "next-call").unwrap_or_else(|e| {
             journal::error("call.failed", json!({ "app": target.name(), "text": e.to_string() }));
-            if let Err(e) = store::recover_all(out) {
-                journal::error("recording.recover_failed", json!({ "text": e.to_string() }));
-            }
-            Ended {
-                text: format!("встреча закрыта с ошибкой: {e}"), call_dead: false, folder: None
-            }
+            let text = format!("встреча закрыта с ошибкой: {e}");
+            Ended { text, call_dead: false, folder: None, unsaved: true }
         });
         announce(target, &self.mic(), &self.path, sound);
         Ok(ended)
     }
 
-    pub fn finish(self, tail_ms: u64, keep: bool, reason: &str) -> Res<Ended> {
+    /// Больше не писать. Файлы закроет `finish`.
+    pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.wake.set();
+    }
+
+    pub fn finish(self, tail_ms: u64, keep: bool, reason: &str) -> Res<Ended> {
+        self.stop();
         let f = self.thread.join().map_err(|_| "поток записи упал")??;
         save(f, tail_ms, keep, reason)
     }
@@ -404,6 +420,8 @@ struct Capture {
     /// Счётчики на начало этой встречи: при делении записи захват продолжается.
     before: Counts,
     buf: Vec<i16>,
+    /// После дорожки такой перерыв, что тишиной его не закрываем: компьютер спал.
+    asleep: bool,
 }
 
 #[derive(Clone, Default)]
@@ -432,6 +450,7 @@ impl Capture {
             down_total: 0,
             before: Counts::default(),
             buf: Vec::with_capacity(RATE as usize / 2),
+            asleep: false,
         }
     }
 
@@ -461,8 +480,13 @@ impl Capture {
     }
 
     /// Забирает накопленный звук. Сбой устройства дорожку не обрывает.
-    fn step(&mut self) -> &[i16] {
+    ///
+    /// Звук, который отстоит от `near` больше чем на `limit`, не берёт; `None` — от конца этой же дорожки.
+    /// Пока поток записи ждёт диск, захват идёт, и такого перерыва в звуке микрофона нет: он бывает только
+    /// после сна. Остальные дорожки сверяются с микрофоном.
+    fn step(&mut self, near: Option<i64>, limit: i64) -> &[i16] {
         self.open();
+        self.line.take_holes();
         let time = now();
         let (before, started, glitches_before) = (self.line.stats().clone(), self.line.written(), self.glitches);
         let mut opened = false;
@@ -470,12 +494,17 @@ impl Capture {
         if let Some(stream) = &mut self.stream {
             let (line, buf, last, glitches) =
                 (&mut self.line, &mut self.buf, &mut self.last_packet, &mut self.glitches);
+            let asleep = &mut self.asleep;
             opened = stream.opened();
             self.opened |= opened;
             let result = stream.drain(|p| {
                 *glitches += u32::from(p.discontinuity);
                 *last = time;
-                line.push(p.time.unwrap_or_else(|| line.end()), p.pcm, buf);
+                let start = p.time.unwrap_or_else(|| line.end());
+                *asleep |= start - near.unwrap_or_else(|| line.end()) > limit;
+                if !*asleep {
+                    line.push(start, p.pcm, buf);
+                }
             });
             if let Err(e) = result {
                 self.stream = None;
@@ -513,7 +542,8 @@ impl Capture {
                 json!({ "track": self.name, "coming": !silent, "at_ms": samples_ms(started) }),
             );
         }
-        if silent {
+        self.asleep |= silent && time - MARGIN - near.unwrap_or_else(|| self.line.end()) > limit;
+        if silent && !self.asleep {
             self.line.fill_to(time - MARGIN, &mut self.buf);
         }
         &self.buf
@@ -680,6 +710,8 @@ struct Heard {
     places: Vec<Place>,
     /// Самый громкий посторонний за текущую секунду.
     other: (f32, String),
+    /// За прошлую секунду программа звучала сама, а не повторяла чужой звук.
+    spoke: bool,
 }
 
 /// Устройство за текущую секунду.
@@ -693,6 +725,9 @@ struct Place {
     others: f32,
     /// Громче всего за прошлую секунду: эхо приходит чуть позже самого звука.
     others_before: f32,
+    /// Самый громкий из остальных за эту секунду и за прошлую.
+    loudest: f32,
+    loudest_before: f32,
     /// Об эхе на этом устройстве журнал уже знает.
     echoed: bool,
 }
@@ -715,6 +750,8 @@ impl Heard {
                     others_now: 0.0,
                     others: 0.0,
                     others_before: 0.0,
+                    loudest: 0.0,
+                    loudest_before: 0.0,
                     echoed: false,
                 }),
                 None => loudest = loudest.max(peak),
@@ -726,6 +763,7 @@ impl Heard {
             }
             if let Some(p) = self.places.iter_mut().find(|p| p.endpoint == endpoint) {
                 p.others_now += peak;
+                p.loudest = p.loudest.max(peak);
             }
         }
         for p in &mut self.places {
@@ -743,13 +781,17 @@ impl Heard {
         let other = std::mem::take(&mut self.other);
         self.places.sort_by(|a, b| b.app.total_cmp(&a.app));
         let mut sounded = Vec::new();
+        self.spoke = false;
         for p in &mut self.places {
             let (app, now) = (std::mem::take(&mut p.app), std::mem::take(&mut p.others));
             let others = now.max(std::mem::replace(&mut p.others_before, now));
+            let one = std::mem::take(&mut p.loudest);
+            let loudest = one.max(std::mem::replace(&mut p.loudest_before, one));
             if app < AUDIBLE_PEAK {
                 continue;
             }
             let sure = follow::sure(app, others);
+            self.spoke |= !follow::listens(app, others, loudest);
             if !sure && p.endpoint != here && !std::mem::replace(&mut p.echoed, true) {
                 journal::info(
                     "call.echo",
@@ -822,6 +864,8 @@ struct Taken<'a> {
     program: &'a Capture,
     output: &'a Capture,
     choice: Choice,
+    /// Сколько пропаж в захвате программы закрыто звуком устройства, отсчётов.
+    patched: u64,
     /// Пишем звук программы, а не всё подряд.
     own: bool,
     name: &'a str,
@@ -864,12 +908,24 @@ fn conclude(part: Part, taken: &Taken, shared: &Shared, end: i64, mic: &Closed, 
     let seconds = json!({ "mic": mic.meter.sound_s(), "call": call.meter.sound_s(), "app": heard.app_s, "others": heard.others_s });
     let details = json!({
         "mic": { "file": mic.details(), "capture": taken.mic.details() },
-        "call": { "file": call.details(), "source": from, "app": taken.program.details(), "output": taken.output.details() },
+        "call": { "file": call.details(), "source": from, "app": taken.program.details(), "output": taken.output.details(),
+            "patched_ms": samples_ms(taken.patched) },
         "events": events, "warnings": warnings, "heard_seconds": seconds,
         "slowest_ms": { "disk": slow.disk / MS, "windows": slow.windows / MS },
         "process": { "cpu_ms": u.cpu_ms, "in_ram_mb": u.in_ram_mb, "private_mb": u.private_mb },
     });
-    Finished { folder, ended: wall_ms(end), length_ms: mic.ms, paused_ms, source, details, warnings, call_dead }
+    let slept = taken.mic.asleep;
+    Finished {
+        ended: folder.wall_ms(end),
+        folder,
+        length_ms: mic.ms,
+        paused_ms,
+        source,
+        details,
+        warnings,
+        call_dead,
+        slept,
+    }
 }
 
 fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options: Options) -> Res<Finished> {
@@ -916,6 +972,9 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
     let mut stalled = false;
     // секунды считаем по часам: шаг всегда чуть длиннее заданного
     let (mut second, mut second_ends) = (0u32, origin + TICKS_PER_SEC);
+    let asleep = options.asleep_ms as i64 * MS;
+    // когда программа звучала сама последний раз и что с тех пор она только слушает
+    let (mut spoke, mut listens) = (origin, false);
 
     loop {
         let stopping = shared.stop.load(Ordering::SeqCst);
@@ -934,7 +993,7 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
             stalled = true;
             std::thread::sleep(std::time::Duration::from_millis(options.stall_ms));
         }
-        mic.step();
+        mic.step(None, asleep);
         let mic_down = mic.down.is_some_and(|since| now() - since > MIC_DOWN);
         shared.mic_down.store(mic_down, Ordering::Relaxed);
         // паузы читаем после звука: всё, что старше нажатия, уже в буфере
@@ -942,10 +1001,14 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
         mic_track.write(&mut mic.buf, &pauses)?;
         raise(&shared.levels[0], &mic.buf);
         part.slow.disk(&mut clock);
-        if mix.choice() == Choice::App {
-            mix.push_app(program.step());
+        if mic.asleep {
+            break;
         }
-        mix.push_output(output.step());
+        if mix.choice() == Choice::App {
+            mix.push_app(program.step(Some(mic.line.end()), asleep));
+            mix.app_missed(program.line.take_holes());
+        }
+        mix.push_output(output.step(Some(mic.line.end()), asleep));
 
         clock = now();
         let (peak, visible) = match &outputs {
@@ -957,15 +1020,23 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
         };
         let time = now();
         let captured = program.buf.iter().any(|s| f32::from(*s).abs() / 32768.0 >= AUDIBLE_PEAK);
+        // созвон кончился, вывод закрыт: чужой звук на устройстве ещё не значит, что программу не слышно
+        let away = shared.away.load(Ordering::Relaxed);
+        if captured || paused || !away || std::mem::take(&mut part.heard.spoke) {
+            (spoke, listens) = (time, false);
+        }
         if peak >= AUDIBLE_PEAK || captured {
-            shared.last_sound.store(time, Ordering::Relaxed);
+            // вышли из созвона, а программа всё слушает колонки: концом был последний её собственный звук
+            let only = time - spoke > options.listens_ms as i64 * MS;
+            if only && !std::mem::replace(&mut listens, true) {
+                journal::info("call.listens", json!({ "app": name, "at_ms": (spoke - part.origin).max(0) / MS }));
+            }
+            shared.last_sound.store(if only { spoke } else { time }, Ordering::Relaxed);
         }
         let position = program.line.index(time).max(0) as u64;
         if std::mem::take(&mut program.opened) {
             mix.app_opened(position);
         }
-        // созвон кончился, вывод закрыт: чужой звук на устройстве ещё не значит, что программу не слышно
-        let away = shared.away.load(Ordering::Relaxed);
         // при записи вручную выбирать не из чего
         let choice = if own { mix.heard(position, peak, visible || away) } else { None };
         if let Some(choice) = choice {
@@ -1019,11 +1090,13 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
             }
         }
         if new_second {
-            second += 1;
-            if second == options.fail_at {
+            // после задержки пропущенные секунды не навёрстываем: иначе «три секунды подряд» прошли бы за три шага
+            let passed = 1 + (time - second_ends) / TICKS_PER_SEC;
+            second += passed as u32;
+            second_ends += passed * TICKS_PER_SEC;
+            if options.fail_at > 0 && second >= options.fail_at {
                 return Err("нарочный сбой записи".into());
             }
-            second_ends += TICKS_PER_SEC;
             if second.is_multiple_of(LEVELS_S) {
                 let (u, m, o) = (usage(), mic.line.stats(), output.line.stats());
                 journal::debug(
@@ -1067,8 +1140,8 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
                 next.warnings = part.warnings.clone();
                 let tracks = (mic_track.switch(forks.0, (at[0], at[1])), call_track.switch(forks.1, (at[0], at[1])));
                 let before = std::mem::replace(&mut part, next);
-                let taken =
-                    Taken { mic: &mic, program: &program, output: &output, choice: mix.choice(), own, name: &name };
+                let (choice, patched) = (mix.choice(), mix.take_patched());
+                let taken = Taken { mic: &mic, program: &program, output: &output, choice, patched, own, name: &name };
                 let done = conclude(before, &taken, shared, end, &tracks.0, &tracks.1);
                 for capture in [&mut mic, &mut program, &mut output] {
                     capture.before = capture.counts();
@@ -1084,13 +1157,29 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
             part.event("mic-switched");
             mic.switch(mic_source(endpoint.clone())?);
         }
+        let rest = now();
         shared.wake.wait(Some(options.step_ms));
+        // почти всегда сон застаёт запись здесь. Звук после него не трогаем: он уже не этой встречи
+        if now() - rest > asleep {
+            mic.asleep = true;
+            break;
+        }
     }
 
+    if mic.asleep {
+        let (at, gap) = ((mic.line.end() - part.origin) / MS, (now() - mic.line.end()) / MS);
+        journal::warn("call.slept", json!({ "app": name, "at_ms": at, "gap_ms": gap }));
+        crate::say(format!("{name}: компьютер спал {} с, встреча закончена на этом месте", gap / 1000));
+    }
     let used = if mix.choice() == Choice::App { &mut program } else { &mut output };
-    let end = mic.line.end().max(used.line.end());
+    let mut end = mic.line.end().max(used.line.end());
+    if mic.asleep {
+        // в дорожку собеседников мог попасть звук уже после сна
+        end = end.min(mic.line.end() + TICKS_PER_SEC);
+    }
     if mix.choice() == Choice::App {
         mix.push_app(program.finish(end));
+        mix.app_missed(program.line.take_holes());
     }
     mix.push_output(output.finish(end));
     ready.clear();
@@ -1100,8 +1189,10 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
     mic.finish(end);
     mic_track.write(&mut mic.buf, &pauses)?;
     let tracks = (mic_track.close()?, call_track.close()?);
-    let taken = Taken { mic: &mic, program: &program, output: &output, choice: mix.choice(), own, name: &name };
-    Ok(conclude(part, &taken, shared, now(), &tracks.0, &tracks.1))
+    let (choice, patched) = (mix.choice(), mix.take_patched());
+    let taken = Taken { mic: &mic, program: &program, output: &output, choice, patched, own, name: &name };
+    let over = if mic.asleep { end } else { now() };
+    Ok(conclude(part, &taken, shared, over, &tracks.0, &tracks.1))
 }
 
 /// Три секунды слушает микрофон и показывает только уровень.

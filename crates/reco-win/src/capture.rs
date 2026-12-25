@@ -3,7 +3,6 @@
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{E_OUTOFMEMORY, HANDLE};
 use windows::Win32::Media::Audio::{
@@ -156,7 +155,6 @@ struct Pump {
     event: Arc<Signal>,
     queue: Arc<Mutex<Queue>>,
     spare: Queue,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Pump {
@@ -164,7 +162,7 @@ impl Pump {
         let (stop, event, queue) =
             (Arc::new(AtomicBool::new(false)), Arc::new(Signal::new()?), Arc::new(Mutex::new(Queue::default())));
         let (stop2, event2, queue2) = (stop.clone(), event.clone(), queue.clone());
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("захват звука".into())
             .stack_size(128 * 1024)
             .spawn(move || {
@@ -174,7 +172,7 @@ impl Pump {
                 }
             })
             .map_err(|_| Error::from_hresult(E_OUTOFMEMORY))?;
-        Ok(Self { stop, event, queue, spare: Queue::default(), thread: Some(thread) })
+        Ok(Self { stop, event, queue, spare: Queue::default() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
@@ -227,13 +225,12 @@ fn pump(source: &Source, stop: &AtomicBool, event: &Signal, queue: &Mutex<Queue>
     Ok(())
 }
 
+/// Поток закроет устройство сам. Ждать его нельзя: наушники Bluetooth закрываются 0,6 с, и всё это время
+/// запись не открыла бы новое устройство.
 impl Drop for Pump {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.event.set();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 

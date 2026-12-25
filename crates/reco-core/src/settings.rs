@@ -21,12 +21,13 @@ pub struct Settings {
 impl Settings {
     /// Читает файл. Испорченный откладывает в сторону и возвращает причину вторым значением.
     pub fn load(path: PathBuf) -> io::Result<(Self, Option<String>)> {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
+        // не текст, а чужие байты — тоже испорченный файл: программа должна запуститься
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Self { path, values: Map::new() }, None)),
             Err(e) => return Err(e),
         };
-        match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        match serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)) {
             Ok(values) => Ok((Self { path, values }, None)),
             Err(e) => {
                 std::fs::rename(&path, path.with_extension("broken.json"))?;
@@ -63,7 +64,7 @@ impl Settings {
     fn save(&self) -> io::Result<()> {
         let temp = self.path.with_extension("tmp");
         std::fs::write(&temp, serde_json::to_vec_pretty(&self.values)?)?;
-        std::fs::rename(temp, &self.path)
+        crate::files::replace(&temp, &self.path)
     }
 
     /// Действующие значения всех настроек, которые показывает окно.
@@ -129,7 +130,9 @@ impl Settings {
     }
 
     pub fn rules(&self) -> Rules {
-        let ms = |key: &str, default| self.values.get(key).and_then(Value::as_u64).map_or(default, |s| s * 1000);
+        // файл правят и руками: с негодным числом созвон не закончился бы никогда
+        let fits = |key: &str| self.values.get(key).filter(|v| check(key, v).is_ok()).and_then(Value::as_u64);
+        let ms = |key: &str, default| fits(key).map_or(default, |s| s * 1000);
         let d = Rules::default();
         Rules { tail_ms: ms("tail_seconds", d.tail_ms), min_ms: ms("min_seconds", d.min_ms) }
     }
@@ -163,9 +166,12 @@ impl Settings {
             backup: get("summary_backup").clone(),
             template: text("summary_template"),
             // null — хранить всегда
-            keep_days: self.values.get("keep_audio_days").map_or(Some(14), Value::as_u64),
+            keep_days: self
+                .values
+                .get("keep_audio_days")
+                .map_or(Some(14), |v| v.as_u64().filter(|_| check("keep_audio_days", v).is_ok())),
             hooks: get("hooks").as_array().into_iter().flatten().filter_map(hook).collect(),
-            hook_seconds: get("hook_seconds").as_u64().unwrap_or(60).max(1),
+            hook_seconds: get("hook_seconds").as_u64().unwrap_or(60).clamp(1, 3_600),
         }
     }
 

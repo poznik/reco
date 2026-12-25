@@ -4,6 +4,8 @@
 //! расходится с настоящим временем. Каждая дорожка сверяется с часами системы:
 //! большой разрыв закрывается тишиной, медленный уход правится по одному отсчёту.
 
+use std::ops::Range;
+
 use crate::{RATE, TICKS_PER_SEC};
 
 /// Разрыв больше этого — потеря пакетов или смена устройства.
@@ -32,12 +34,14 @@ pub struct Timeline {
     error: f64,
     fixing: bool,
     stats: Stats,
+    /// Где с прошлого вопроса вставлена тишина, номера отсчётов.
+    holes: Vec<Range<u64>>,
 }
 
 impl Timeline {
     /// `origin` — общий ноль дорожек по часам системы, в единицах 100 нс.
     pub fn new(origin: i64) -> Self {
-        Self { origin, written: 0, error: 0.0, fixing: false, stats: Stats::default() }
+        Self { origin, written: 0, error: 0.0, fixing: false, stats: Stats::default(), holes: Vec::new() }
     }
 
     pub fn written(&self) -> u64 {
@@ -46,6 +50,11 @@ impl Timeline {
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// Где звука не было и вставлена тишина. Повторно те же места не отдаёт.
+    pub fn take_holes(&mut self) -> Vec<Range<u64>> {
+        std::mem::take(&mut self.holes)
     }
 
     /// Номер отсчёта, который приходится на время `time`.
@@ -112,6 +121,11 @@ impl Timeline {
     }
 
     fn silence(&mut self, n: i64, out: &mut Vec<i16>) {
+        let start = self.written();
+        match self.holes.last_mut() {
+            Some(hole) if hole.end == start => hole.end += n as u64,
+            _ => self.holes.push(start..start + n as u64),
+        }
         out.resize(out.len() + n as usize, 0);
         self.written += n;
         self.stats.filled += n as u64;

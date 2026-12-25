@@ -35,9 +35,7 @@ public sealed class Parts(Shell shell, Records list)
         var clock = Ui.Text("", wrap: false);
         clock.VerticalAlignment = VerticalAlignment.Center;
         // темы из календаря зависят от места, но спрашивать их на каждый щелчок незачем
-        var rest = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        (rest.Interval, rest.IsRepeating) = (TimeSpan.FromMilliseconds(250), false);
-        rest.Tick += (_, _) => shell.Try(async () =>
+        var rest = new Beat(250, () => shell.Try(async () =>
         {
             var mine = ++asked;
             var fresh = await Hint(card, i);
@@ -45,7 +43,7 @@ public sealed class Parts(Shell shell, Records list)
             {
                 Topics(fresh);
             }
-        });
+        }), once: true);
         Button earlier = null!, later = null!;
         void Topics(JsonNode? from)
         {
@@ -93,7 +91,7 @@ public sealed class Parts(Shell shell, Records list)
         Topics(hint);
         Show();
         var yes = await shell.Dialog("Разделить на две встречи", body, "Разделить");
-        rest.Stop();
+        rest.Drop();
         asked++;
         if (!yes)
         {
@@ -101,8 +99,7 @@ public sealed class Parts(Shell shell, Records list)
         }
 
         var title = string.Join(' ', box.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        view.Hush();
-        var done = await Api.Ask("split", ("id", card.Id), ("line", i), ("start", (long)Math.Round(lines[i].Start * 1000)), ("title", title));
+        var done = await view.Hush(() => Api.Ask("split", ("id", card.Id), ("line", i), ("start", (long)Math.Round(lines[i].Start * 1000)), ("title", title)));
         Done(done, card.Id, card.Id, "Теперь это две встречи" + (Rewrites ? ", итоги готовятся" : ""));
     });
 
@@ -145,8 +142,7 @@ public sealed class Parts(Shell shell, Records list)
             return;
         }
 
-        view.Hush();
-        var done = await Api.Ask("merge", ("first", before.Id), ("id", card.Id));
+        var done = await view.Hush(() => Api.Ask("merge", ("first", before.Id), ("id", card.Id)));
         Done(done, before.Id, card.Id, "Теперь это одна встреча" + (summary ? ", итоги готовятся" : ""));
     });
 
@@ -161,10 +157,10 @@ public sealed class Parts(Shell shell, Records list)
 
     private void Offer(string key, string back, string said) => shell.Toast(said, "Вернуть", () => shell.Try(async () =>
     {
-        list.Meeting?.Hush();
+        Task<JsonNode?> Undo() => Api.Ask("undo", ("key", key));
         try
         {
-            await Api.Ask("undo", ("key", key));
+            await (list.Meeting is { } open ? open.Hush(Undo) : Undo());
         }
         catch (RecoException e)
         {

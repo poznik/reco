@@ -107,6 +107,9 @@ fn parse() -> Res<Args> {
             "--mic-from-output" => a.options.mic_from_output = true,
             "--mic-from" => a.options.mic_from = Some(value()?.leak()),
             "--fail-at" => a.options.fail_at = value()?.parse()?,
+            "--asleep" => a.options.asleep_ms = value()?.parse::<u64>()? * 1000,
+            "--listens" => a.options.listens_ms = value()?.parse::<u64>()? * 1000,
+            "--stall" => a.options.stall_ms = value()?.parse()?,
             "--min-free" => a.options.min_free_mb = value()?.parse()?,
             _ => return Err(format!("неизвестный параметр {key}").into()),
         }
@@ -299,7 +302,9 @@ fn engine(settings: &Mutex<Settings>, control: &Control, options: Options, secon
             Err(e) => {
                 journal::error("app.engine_failed", json!({ "text": e.to_string(), "wait_s": wait_s }));
                 control.broken(&format!("{e}. Пробую снова."));
-                std::thread::sleep(Duration::from_secs(wait_s));
+                if !control.rest(Duration::from_secs(wait_s)) {
+                    return;
+                }
                 wait_s = (wait_s * 2).min(60);
             }
         }
@@ -804,7 +809,13 @@ fn work_labels(work: &Work) -> Vec<String> {
         lines.push(format!("Ждут обработки: {}", work.waiting));
     }
     if !work.fetch.ids.is_empty() {
-        lines.push(format!("Скачиваю модели: {} %", (work.fetch.part * 100.0) as u32));
+        let percent = (work.fetch.part * 100.0) as u32;
+        let what = if work.fetch.waiting {
+            "Скачивание прервалось, пробую снова"
+        } else {
+            "Скачиваю модели"
+        };
+        lines.push(format!("{what}: {percent} %"));
     }
     if let Some((folder, why)) = &work.stuck {
         lines.push(format!("{}: {why}", processing::human(Path::new(folder))));

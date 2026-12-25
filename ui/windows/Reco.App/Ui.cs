@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -614,9 +615,37 @@ public sealed partial class Flow : Panel
     }
 }
 
+/// <summary>
+/// Часы одного экрана. Windows держит обработчик таймера, обработчик — экран, а экран — таймер, и уборка памяти этот круг
+/// не разрывает. Поэтому экран, уходя, зовёт <see cref="Drop"/>: иначе он остаётся в памяти целиком.
+/// </summary>
+public sealed class Beat
+{
+    private readonly DispatcherQueueTimer timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+    private readonly Windows.Foundation.TypedEventHandler<DispatcherQueueTimer, object> tick;
+
+    public Beat(int ms, Action act, bool once = false)
+    {
+        (timer.Interval, timer.IsRepeating) = (TimeSpan.FromMilliseconds(ms), !once);
+        tick = (_, _) => act();
+        timer.Tick += tick;
+    }
+
+    public void Start() => timer.Start();
+
+    public void Stop() => timer.Stop();
+
+    public void Drop()
+    {
+        timer.Stop();
+        timer.Tick -= tick;
+    }
+}
+
 /// <summary>Строки длинного списка: строятся, только когда видны.</summary>
 public sealed partial class Rows(Func<object, UIElement> build) : IElementFactory
 {
+    private Func<object, UIElement>? make = build;
     private readonly List<Border> all = [];
     private readonly Stack<Border> spare = new();
 
@@ -627,7 +656,7 @@ public sealed partial class Rows(Func<object, UIElement> build) : IElementFactor
             all.Add(holder = new Border());
         }
 
-        holder.Child = build(args.Data);
+        holder.Child = make?.Invoke(args.Data);
         return holder;
     }
 
@@ -638,5 +667,14 @@ public sealed partial class Rows(Func<object, UIElement> build) : IElementFactor
             holder.Child = null;
             spare.Push(holder);
         }
+    }
+
+    /// <summary>Экран уходит. Список Windows держит эти строки, а строки держали бы экран.</summary>
+    public void Drop()
+    {
+        make = null;
+        all.ForEach(b => b.Child = null);
+        all.Clear();
+        spare.Clear();
     }
 }

@@ -292,13 +292,14 @@ public sealed partial class Shell : Window
     /// <summary>Сообщение внизу окна. <paramref name="after"/> случится, если за семь секунд не нажали кнопку.</summary>
     public void Toast(string text, string? label = null, Action? act = null, Action? after = null)
     {
-        HideToast();
         if (closed)
         {
+            // разметки уже нет, трогать её нельзя, а начатое надо закончить
             after?.Invoke();
             return;
         }
 
+        HideToast();
         expired = after;
         var row = Ui.Row(12, Ui.Text(text).With(t => t.MaxWidth = 420));
         if (label is not null)
@@ -355,7 +356,30 @@ public sealed partial class Shell : Window
 
     // ---------- окна поверх ----------
 
+    private readonly SemaphoreSlim turn = new(1, 1);
+    private readonly HashSet<string> asking = [];
+
+    /// <summary>Вопрос поверх окна. Двух сразу WinUI не показывает: такой же второй не нужен, другой ждёт очереди.</summary>
     public async Task<bool> Dialog(string title, UIElement content, string yes, string no = "Отмена", bool danger = false)
+    {
+        if (!asking.Add(title))
+        {
+            return false;
+        }
+
+        await turn.WaitAsync();
+        try
+        {
+            return await Ask(title, content, yes, no, danger);
+        }
+        finally
+        {
+            turn.Release();
+            asking.Remove(title);
+        }
+    }
+
+    private async Task<bool> Ask(string title, UIElement content, string yes, string no, bool danger)
     {
         var dialog = new ContentDialog
         {

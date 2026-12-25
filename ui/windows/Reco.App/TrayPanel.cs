@@ -159,7 +159,7 @@ public sealed partial class TrayPanel : Window
 
         try
         {
-            recent = [.. (await Api.Run("list")).Items().Take(12).Select(Card.Read)];
+            recent = [.. (await Api.Run("list", ("first", 12))).Items().Select(Card.Read)];
             Draw(always: true);
         }
         catch (Exception e)
@@ -185,7 +185,7 @@ public sealed partial class TrayPanel : Window
     {
         var calls = string.Join(';', Hub.State.List("calls").Select(c => $"{c.Num("id")} {c.Is("paused")} {Closing.On(c) || c.Num("silent") >= 20} {Closing.On(c)} {c.Is("blind")} {c.Is("mic_down")} {c.Str("folder")}"));
         var work = Hub.Work;
-        return $"{Hub.Alive}|{calls}|{Hub.State.Str("problem")}|{Hub.State?["quiet_until"]}|{Hub.State.Num("apps")}|{Hub.Now.Str("folder")} {Hub.Now.Str("what")}|{work?["stuck"]?.ToJsonString()}|{work.Num("lacking_mb") > 0} {work.Num("texts") > 0}|{work?["fetch"].List("ids").Count()}|{dropping}|{Updates.Shape}|{string.Join(',', recent.Select(r => (int)r.Look))}";
+        return $"{Hub.Alive}|{calls}|{Hub.Work?["fetch"].Is("waiting")}|{Hub.State.Str("problem")}|{Hub.State?["quiet_until"]}|{Hub.State.Num("apps")}|{Hub.Now.Str("folder")} {Hub.Now.Str("what")}|{work?["stuck"]?.ToJsonString()}|{work.Num("lacking_mb") > 0} {work.Num("texts") > 0}|{work?["fetch"].List("ids").Count()}|{dropping}|{Updates.Shape}|{string.Join(',', recent.Select(r => (int)r.Look))}";
     }
 
     private void Draw(bool always)
@@ -400,7 +400,7 @@ public sealed partial class TrayPanel : Window
         var on = Hub.Work?["fetch"].List("ids").Any() == true;
         var bar = new ProgressBar { Maximum = 100, Visibility = on ? Visibility.Visible : Visibility.Collapsed };
         live.Add(() => bar.Value = Hub.Work?["fetch"].Num("part") * 100 ?? 0);
-        Part(State_(Ui.Icon(Glyph.Download, 20), on ? "Скачиваю модели" : "Расшифровать пока нечем"),
+        Part(State_(Ui.Icon(Glyph.Download, 20), !on ? "Расшифровать пока нечем" : Hub.Work?["fetch"].Is("waiting") == true ? "Скачивание прервалось, пробую снова" : "Скачиваю модели"),
             Ui.Text(on ? "Записанные встречи расшифруются сами, когда модели скачаются." : $"Встречи записаны. Для расшифровки нужны модели, {Hub.Work.Num("lacking_mb"):0} МБ.", color: "text2"), bar,
             on ? Full("Остановить", () => Order("cancel")) : Full("Скачать", () => Order("fetch"), "accent", Glyph.Download));
     }

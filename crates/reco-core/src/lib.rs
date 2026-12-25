@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod call;
 pub mod detect;
+pub mod files;
 pub mod follow;
 pub mod journal;
 pub mod library;
@@ -20,6 +21,7 @@ pub mod stretch;
 pub mod summary;
 pub mod talk;
 pub mod timeline;
+pub mod topic;
 pub mod update;
 
 /// Частота дорожек. Её ждут модели распознавания, для речи её достаточно.

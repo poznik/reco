@@ -2,6 +2,8 @@
 
 use serde_json::{Value, json};
 
+use crate::topic::{self, Topic};
+
 const MINUTE: u64 = 60_000;
 /// Настолько раньше начала люди заходят в созвон.
 const EARLY: u64 = 10 * MINUTE;
@@ -70,7 +72,7 @@ impl Event {
             "start": self.start, "end": self.end, "calendar": self.calendar, "key": self.key })
     }
 
-    /// Насколько событие похоже на запись. `None` — это не она.
+    /// Насколько событие похоже на запись по времени и ссылке. `None` — это не она.
     fn score(&self, app: Option<&str>, start: u64, end: Option<u64>) -> Option<f64> {
         if self.all_day || self.declined || self.title.is_empty() || cancelled(&self.title) || self.end <= self.start {
             return None;
@@ -92,7 +94,7 @@ impl Event {
         score += if self.people.is_empty() && self.link.is_empty() { -0.6 } else { 0.2 };
         score -= if self.free { 0.3 } else { 0.0 };
         score += if self.accepted { 0.1 } else { 0.0 };
-        (score >= FITS).then_some(score)
+        Some(score)
     }
 }
 
@@ -113,10 +115,10 @@ pub fn unix_ms(iso: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let seconds = n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?;
-    let zone = &iso[iso.len().checked_sub(6)?..];
+    let zone = iso.get(iso.len().checked_sub(6)?..)?;
     let offset = match zone.as_bytes()[0] {
         sign @ (b'+' | b'-') => {
-            let minutes = zone[1..3].parse::<i64>().ok()? * 60 + zone[4..6].parse::<i64>().ok()?;
+            let minutes = zone.get(1..3)?.parse::<i64>().ok()? * 60 + zone.get(4..6)?.parse::<i64>().ok()?;
             if sign == b'-' { -minutes } else { minutes }
         }
         _ if iso.ends_with('Z') => 0,
@@ -136,16 +138,35 @@ pub fn unix_ms(iso: &str) -> Option<u64> {
 /// Лучшая встреча и вторая, если она почти так же хороша.
 ///
 /// `calendars` — где искать, `None` — везде. `end` — конец записи, `None` — она ещё идёт.
+/// `topic` — тема из окна созвона, она важнее времени: если ни одна встреча на неё не похожа, лучшей нет,
+/// а подходящая по времени остаётся второй, подсказкой.
 pub fn pick(
     events: &[Event],
     calendars: Option<&[String]>,
     app: Option<&str>,
+    topic: Option<&Topic>,
     start: u64,
     end: Option<u64>,
 ) -> (Option<Event>, Option<Event>) {
     let wanted = events.iter().filter(|e| calendars.is_none_or(|list| list.contains(&e.calendar)));
     let mut fit: Vec<(f64, &Event)> = wanted.filter_map(|e| Some((e.score(app, start, end)?, e))).collect();
     fit.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.start.cmp(&b.1.start)));
+    if let Some(topic) = topic {
+        let alike = fit.iter().filter_map(|(score, e)| Some((topic::alike(&topic.text, e)?, *score, *e)));
+        let mut alike: Vec<(f64, f64, &Event)> = alike.collect();
+        // самое похожее, а при равном сходстве — подходящее по времени и ссылке
+        alike.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)));
+        if let Some(best) = alike.first() {
+            fit = alike.iter().filter(|a| a.0 == best.0).map(|a| (a.1, a.2)).collect();
+        } else {
+            fit.retain(|f| f.0 >= FITS);
+            if topic.names {
+                return (None, fit.first().map(|f| f.1.clone()));
+            }
+        }
+    } else {
+        fit.retain(|f| f.0 >= FITS);
+    }
     // одна и та же встреча бывает в двух календарях
     let second = fit.iter().skip(1).find(|(score, e)| {
         let best = fit[0];
@@ -175,9 +196,9 @@ pub fn around(events: &[Event], calendars: Option<&[String]>, at: u64) -> (Vec<E
 /// Приходится ли момент `at` на начало другой встречи. Запись идёт с `start`, программа отпустила
 /// микрофон и заняла его снова, и надо понять, перезаход это или следующий созвон.
 pub fn is_next(events: &[Event], calendars: Option<&[String]>, app: Option<&str>, start: u64, at: u64) -> bool {
-    let Some(after) = pick(events, calendars, app, at, None).0 else { return false };
+    let Some(after) = pick(events, calendars, app, None, at, None).0 else { return false };
     let near = after.start > start && after.start.abs_diff(at) <= EARLY;
-    near && match pick(events, calendars, app, start, Some(at)).0 {
+    near && match pick(events, calendars, app, None, start, Some(at)).0 {
         // в ту же встречу заходят заранее, но не настолько
         Some(b) if (b.start, &b.title) == (after.start, &after.title) => after.start > start + EARLY,
         // прежняя ещё идёт по календарю — значит, это она и есть
@@ -203,7 +224,7 @@ mod tests {
     }
 
     fn best(events: &[Event], app: &str, from: u64, to: u64) -> (Option<String>, Option<String>) {
-        let (a, b) = pick(events, None, Some(app), from * MINUTE, Some(to * MINUTE));
+        let (a, b) = pick(events, None, Some(app), None, from * MINUTE, Some(to * MINUTE));
         (a.map(|e| e.title), b.map(|e| e.title))
     }
 
@@ -238,6 +259,33 @@ mod tests {
     }
 
     #[test]
+    fn тема_окна_важнее_времени() {
+        let link = "https://firma.ktalk.ru/abc";
+        let list = [
+            event("Планёрка", 600, 660, link, &["Анна"]),
+            event("Ретро по теплицам", 600, 660, link, &["Борис"]),
+            event("Обзор", 600, 660, "", &[]),
+        ];
+        let by = |text: &str, names: bool| {
+            let topic = Topic { text: text.into(), names };
+            let (a, b) = pick(&list, None, Some("ktalk.exe"), Some(&topic), 601 * MINUTE, Some(650 * MINUTE));
+            (a.map(|e| e.title), b.map(|e| e.title))
+        };
+        assert_eq!(by("Ретро", true), (Some("Ретро по теплицам".into()), None), "совпало частично");
+        assert_eq!(by("Обзор", true).0, Some("Обзор".into()), "ссылки и участников у события может не быть");
+        // три встречи в календаре, а позвали на четвёртую
+        assert_eq!(by("Срочный разбор аварии", true), (None, Some("Планёрка".into())));
+        // вкладка браузера могла быть любой: тогда решает время
+        assert_eq!(by("Прогноз погоды", false).0, Some("Планёрка".into()));
+        assert_eq!(by("Ретро", false).0, Some("Ретро по теплицам".into()));
+        // одинаковые названия различает время
+        let twice = [event("Созвон А", 540, 570, link, &["Анна"]), event("Созвон А", 600, 630, link, &["Борис"])];
+        let topic = Topic { text: "Созвон А".into(), names: true };
+        let found = pick(&twice, None, None, Some(&topic), 599 * MINUTE, Some(630 * MINUTE)).0;
+        assert_eq!(found.map(|e| e.start), Some(600 * MINUTE));
+    }
+
+    #[test]
     fn стык_встреч() {
         let link = "https://firma.ktalk.ru/abc";
         let list = [
@@ -260,7 +308,8 @@ mod tests {
         let mut e = event("Планёрка", 600, 630, "", &["Анна"]);
         e.calendar = "work".into();
         let list = [e];
-        let live = |calendars: Option<&[String]>, at: u64| pick(&list, calendars, None, at * MINUTE, None).0.is_some();
+        let live =
+            |calendars: Option<&[String]>, at: u64| pick(&list, calendars, None, None, at * MINUTE, None).0.is_some();
         assert!(live(None, 595) && live(None, 610) && !live(None, 580) && !live(None, 640));
         assert!(live(Some(&["work".into()]), 600) && !live(Some(&["home".into()]), 600));
     }

@@ -1,17 +1,19 @@
 //! Цикл автозаписи: сам начинает и заканчивает записи, выполняет просьбы из трея.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use reco_core::calendar;
 use reco_core::detect::{Action, CallWatch, Closing, Rules};
 use reco_core::journal::{self, json};
 use reco_core::seam::{Cut, Decision, Habits, Seams, Window};
 use reco_core::settings::{Calendar, Sound};
 use reco_core::silence::AUDIBLE_PEAK;
+use reco_core::topic::Topic;
+use reco_core::{calendar, library, topic};
 use reco_win::process::{Alive, App};
 use reco_win::sessions::{MicUse, MicWatch, OutputMeter, default_endpoints, device_name, is_active};
 use reco_win::system::{
@@ -147,6 +149,8 @@ pub struct Event {
     pub folder: PathBuf,
     /// Программа созвона. `None` — запись вручную.
     pub app: Option<String>,
+    /// Тема из окна созвона (`recording.topic`) и начало записи, мс Unix: её узнают уже во время записи.
+    pub topic: Option<(Topic, u64)>,
 }
 
 /// Связь цикла с треем.
@@ -205,14 +209,43 @@ impl Control {
     }
 
     fn happened(&self, name: &'static str, folder: PathBuf, app: Option<&str>) {
-        lock(&self.events).push(Event { name, folder, app: app.map(str::to_owned) });
+        lock(&self.events).push(Event { name, folder, app: app.map(str::to_owned), topic: None });
         (self.changed)();
     }
 
-    /// Цикл не работает. Показываем причину вместо молчания.
+    fn learned(&self, folder: PathBuf, app: &str, topic: (Topic, u64)) {
+        lock(&self.events).push(Event {
+            name: "recording.topic",
+            folder,
+            app: Some(app.to_owned()),
+            topic: Some(topic),
+        });
+        (self.changed)();
+    }
+
+    /// Цикл не работает. Показываем причину вместо молчания, но одну и ту же не повторяем каждую минуту.
     pub fn broken(&self, text: &str) {
-        *lock(&self.state) = State { problem: Some(text.to_owned()), ..State::default() };
-        self.notify("Reco не записывает", text);
+        let now = State { problem: Some(text.to_owned()), ..State::default() };
+        if std::mem::replace(&mut *lock(&self.state), now.clone()) != now {
+            self.notify("Reco не записывает", text);
+        }
+    }
+
+    /// Ждёт перед новой попыткой. Новая просьба человека прерывает ожидание. `false` — просят выйти.
+    pub fn rest(&self, wait: Duration) -> bool {
+        let (started, before) = (Instant::now(), lock(&self.commands).len());
+        loop {
+            let commands = lock(&self.commands);
+            if quit_requested() || commands.iter().any(|c| matches!(c, Command::Quit(_))) {
+                return false;
+            }
+            let left = wait.saturating_sub(started.elapsed());
+            if left.is_zero() || commands.len() > before {
+                return true;
+            }
+            drop(commands);
+            self.signal.wait(Some(left.as_millis().min(1_000) as u32));
+        }
     }
 
     fn notify(&self, title: &str, text: &str) {
@@ -232,6 +265,8 @@ struct Call {
     started: Instant,
     /// Окна программы. У записи вручную их нет.
     watch: Option<Watch>,
+    /// Тема из окна, о которой уже сказали.
+    topic: Option<Topic>,
     /// О записи всего устройства уже предупредили.
     warned: bool,
     /// О микрофоне, который не открывается, уже сказали.
@@ -254,6 +289,16 @@ impl Call {
             journal::debug("call.closing", json!({ "app": self.target.exe(), "left_ms": left }));
         }
     }
+}
+
+/// Записи, которые не закрылись: диск заполнен, папка пропала.
+#[derive(Default)]
+struct Rescue {
+    /// Когда пробовать. `None` — все записи закрыты.
+    at_ms: Option<u64>,
+    count: u32,
+    failed: Vec<(String, String)>,
+    told: bool,
 }
 
 /// Созвон, который просили не записывать. Следим за ним, чтобы не начать запись,
@@ -290,12 +335,16 @@ impl Watch {
         self.titles.read().into_iter().map(|(id, title)| Window { id, title }).collect()
     }
 
-    /// Шаг раз в секунду. `sound` — когда программа последний раз звучала.
-    fn step(&mut self, ms: u64, held: bool, sound: Option<u64>, calendar: &Calendar) -> Option<Decision> {
+    fn holds(&mut self, ms: u64, held: bool) {
         if held != self.held {
             self.held = held;
             self.seams.mic(ms, held);
         }
+    }
+
+    /// Шаг раз в секунду. `sound` — когда программа последний раз звучала.
+    fn step(&mut self, ms: u64, held: bool, sound: Option<u64>, calendar: &Calendar) -> Option<Decision> {
+        self.holds(ms, held);
         if self.seams.is_due(ms) {
             let windows = self.windows();
             if self.seams.look(ms, windows) && self.lines < WINDOW_LINES {
@@ -338,10 +387,28 @@ impl Watch {
         }
     }
 
+    /// Тема созвона, если она уже видна в окне.
+    fn topic(&self) -> Option<Topic> {
+        self.read(self.seams.topic(&|t| topic::of_title(t, &self.app.exe), None))
+    }
+
+    /// Тема встречи, которая кончилась на стыке.
+    fn past_topic(&mut self) -> Option<Topic> {
+        let exe = self.app.exe.clone();
+        let past = self.seams.past_topic(&|t| topic::of_title(t, &exe));
+        self.read(past)
+    }
+
+    fn read(&self, text: Option<String>) -> Option<Topic> {
+        Some(Topic { text: text?, names: !topic::is_browser(&self.app.exe) })
+    }
+
     /// `over` — созвон закончился сам, и окно встречи уже закрыто.
-    fn finish(mut self, over: bool) -> (String, Habits) {
+    fn finish(mut self, over: bool) -> (String, Habits, Option<Topic>) {
         let left = over.then(|| self.windows());
-        (self.app.exe, self.seams.finish(left))
+        let text = self.seams.topic(&|t| topic::of_title(t, &self.app.exe), left.as_deref());
+        let topic = self.read(text);
+        (self.app.exe, self.seams.finish(left), topic)
     }
 }
 
@@ -362,10 +429,33 @@ fn ask_calendar(app: &App, only: Option<Vec<String>>, ms: u64, from: u64, at: u6
     answer
 }
 
+/// Окончательная тема: на первом созвоне программы только в его конце видно, какое окно у неё главное.
+/// Из служебного файла её заберёт `meta.json`.
+fn keep_topic(folder: &Path, app: &str, topic: Option<Topic>) {
+    let kind = topic.as_ref().map(|t| if t.names { "window" } else { "browser" });
+    let chars = topic.as_ref().map(|t| t.text.chars().count());
+    // слов из заголовка в журнале нет
+    journal::info("call.topic", json!({ "app": app, "folder": name_of(folder), "from": kind, "chars": chars }));
+    if let Some(topic) = topic
+        && let Err(e) = library::set_topic(folder, &topic)
+    {
+        journal::error("call.topic_failed", json!({ "folder": name_of(folder), "text": e.to_string() }));
+    }
+}
+
 /// Запись не идёт: когда пробовать снова.
 struct Trouble {
     count: u32,
     retry_ms: u64,
+}
+
+/// Запись, которая закрывается. Диск бывает занят секундами, и остальные созвоны этого не ждут.
+struct Parting {
+    name: String,
+    app: Option<String>,
+    folder: PathBuf,
+    keep: bool,
+    work: JoinHandle<Result<Ended, String>>,
 }
 
 struct Ending {
@@ -381,11 +471,13 @@ struct Autopilot<'a> {
     zero: Instant,
     uses: Vec<MicUse>,
     calls: HashMap<u32, Call>,
+    partings: Vec<Parting>,
     skipped: HashMap<u32, Skipped>,
     trouble: HashMap<u32, Trouble>,
     /// Что известно об окнах программ по прошлым созвонам.
     habits: HashMap<String, Habits>,
     problems: BTreeMap<&'static str, String>,
+    rescue: Rescue,
     seen: Seen,
     quit: Option<&'static str>,
 }
@@ -402,7 +494,6 @@ pub fn run(config: Config, control: &Control) -> Res<()> {
         }),
     );
     std::fs::create_dir_all(&config.out)?;
-    store::recover_all(&config.out)?;
 
     let _com = Com::init()?;
     // глухой проверке события приходят в сигнал, которого никто не ждёт
@@ -418,10 +509,12 @@ pub fn run(config: Config, control: &Control) -> Res<()> {
         zero: Instant::now(),
         uses: Vec::new(),
         calls: HashMap::new(),
+        partings: Vec::new(),
         skipped: HashMap::new(),
         trouble: HashMap::new(),
         habits: HashMap::new(),
         problems: BTreeMap::new(),
+        rescue: Rescue { at_ms: Some(0), ..Rescue::default() },
         seen: Seen::default(),
         quit: None,
     };
@@ -491,11 +584,16 @@ impl Autopilot<'_> {
             self.config.quiet_until = None;
             journal::info("quiet", json!({ "until": null, "why": "срок вышел" }));
         }
+        self.part(false);
+        self.rescue();
         self.follow_skipped();
         if self.quit.is_none() {
             self.begin();
         }
         self.follow_calls();
+        if self.quit.is_some() {
+            self.part(true);
+        }
         self.publish();
     }
 
@@ -514,7 +612,10 @@ impl Autopilot<'_> {
         let closing = self.calls.values().filter_map(|c| c.closing).map(|c| c.at_ms.saturating_sub(self.ms()).max(50));
         let closing = closing.min();
         let tick = if listening { LISTEN_MS } else { u64::from(if busy { 1000 } else { self.recheck_ms() }) };
-        [left, quiet, closing].into_iter().flatten().fold(tick, u64::min) as u32
+        // сигнал о закрытой записи приходит за миг до конца её потока
+        let tick = if self.partings.is_empty() { tick } else { tick.min(100) };
+        let rescue = self.rescue.at_ms.map(|at| at.saturating_sub(self.ms()).max(50));
+        [left, quiet, closing, rescue].into_iter().flatten().fold(tick, u64::min) as u32
     }
 
     fn obey(&mut self, command: Command) {
@@ -581,7 +682,14 @@ impl Autopilot<'_> {
             return;
         }
         // «Не сохранять» относится к той встрече, которая идёт сейчас, а не к прошлой
-        self.settle(id);
+        let parted = self.settle(id) && (keep || self.spare(id));
+        if !keep && !parted {
+            self.control.notify(
+                "Запись не удалена",
+                "В ней две встречи, и разделить их не вышло. Лишнее можно удалить из списка встреч.",
+            );
+        }
+        let (keep, reason) = if parted { (keep, reason) } else { (true, "manual") };
         let Some(call) = self.calls.get(&id) else { return };
         let closing = call.closing;
         if let Target::App(app) = call.target.clone() {
@@ -691,6 +799,8 @@ impl Autopilot<'_> {
         match Recording::start(&self.config.out, &target, &mic, &self.config.sound, self.config.options) {
             Ok(recording) => {
                 recording.held(held);
+                // папка снова доступна: незакрытому тоже пора
+                self.rescue.at_ms = self.rescue.at_ms.map(|_| 0);
                 self.control.happened("recording.started", recording.folder().to_owned(), target.exe());
                 say(format!("● Запись: {} | {}", target.name(), device_name(&mic)));
                 let alive = if let Target::App(app) = &target { Alive::open(app.root).ok() } else { None };
@@ -705,6 +815,7 @@ impl Autopilot<'_> {
                         recording,
                         started,
                         watch,
+                        topic: None,
                         warned: false,
                         mic_warned: false,
                         closing: None,
@@ -796,6 +907,14 @@ impl Autopilot<'_> {
             let gone = call.alive.as_ref().is_some_and(|a| !a.check());
             let sound = call.recording.last_sound(zero);
             let step = call.watch.as_mut().and_then(|w| w.step(ms, !held.is_empty(), sound, &self.config.calendar));
+            if step.is_none()
+                && let Some(topic) = call.watch.as_ref().and_then(Watch::topic)
+                && call.topic.as_ref() != Some(&topic)
+            {
+                call.topic = Some(topic.clone());
+                let began = unix_ms() - call.started.elapsed().as_millis() as u64;
+                self.control.learned(call.recording.folder().to_owned(), &app.exe, (topic, began));
+            }
             if let Some(Decision::Next { by, cut }) = step {
                 cuts.push((id, by, cut));
                 continue;
@@ -825,7 +944,9 @@ impl Autopilot<'_> {
             );
             self.control.notify("Твоего голоса нет в записи", &text);
         }
-        cuts.into_iter().for_each(|(id, by, cut)| self.cut(id, by, cut));
+        for (id, by, cut) in cuts {
+            self.cut(id, by, cut);
+        }
         endings.into_iter().for_each(|e| self.finish(e));
         if let Some(reason) = self.quit {
             for id in self.calls.keys().copied().collect::<Vec<_>>() {
@@ -836,19 +957,39 @@ impl Autopilot<'_> {
     }
 
     /// Запись сейчас закроют или удалят. Если в ней уже началась следующая встреча, сначала делит.
-    fn settle(&mut self, id: u32) {
+    /// `false` — разделить не вышло.
+    fn settle(&mut self, id: u32) -> bool {
         let (ms, zero) = (self.ms(), self.zero);
-        let Some(call) = self.calls.get_mut(&id) else { return };
+        let Some(call) = self.calls.get_mut(&id) else { return true };
         let sound = call.recording.last_sound(zero);
-        if let Some(cut) = call.watch.as_mut().and_then(|w| w.hurry(ms, sound)) {
-            self.cut(id, "title", cut);
-        }
+        let cut = call.watch.as_mut().and_then(|w| w.hurry(ms, sound));
+        cut.is_none_or(|cut| self.cut(id, "title", cut).is_some())
     }
 
-    /// Прежняя встреча сохраняется, запись идёт дальше как новая.
-    fn cut(&mut self, id: u32, by: &'static str, cut: Cut) {
+    /// Запись удаляют, а в ней стык, о котором ещё не решено: всё, что до него, остаётся.
+    /// `false` — разделить не вышло.
+    fn spare(&mut self, id: u32) -> bool {
         let ms = self.ms();
-        let Some(call) = self.calls.get_mut(&id) else { return };
+        let held = self.uses.iter().any(|u| u.app.root == id);
+        let Some(watch) = self.calls.get_mut(&id).and_then(|c| c.watch.as_mut()) else { return true };
+        // микрофон могли занять снова в этот самый миг
+        watch.holds(ms, held);
+        let Some(cut) = watch.seams.doubt() else { return true };
+        let kept = self.cut(id, "user", cut);
+        if kept == Some(true) {
+            self.control.notify(
+                "Удалена только последняя встреча",
+                "Программа только что заново начала созвон. Всё, что было до этого, сохранено отдельной записью.",
+            );
+        }
+        kept.is_some()
+    }
+
+    /// Прежняя встреча сохраняется, запись идёт дальше как новая. Отвечает, осталась ли прежняя: короткая
+    /// удаляется. `None` — разделить не вышло, запись идёт дальше целиком.
+    fn cut(&mut self, id: u32, by: &'static str, cut: Cut) -> Option<bool> {
+        let ms = self.ms();
+        let call = self.calls.get_mut(&id)?;
         let began = ms.saturating_sub(call.started.elapsed().as_millis() as u64);
         let clock = now();
         // единица часов системы — 100 нс
@@ -861,6 +1002,8 @@ impl Autopilot<'_> {
                 "start_ms": cut.start.saturating_sub(began), "late_ms": ms.saturating_sub(cut.start), "keep": keep }),
         );
         let between = (time(cut.end), time(cut.start));
+        call.topic = None;
+        keep_topic(call.recording.folder(), &name, call.watch.as_mut().and_then(Watch::past_topic));
         match call.recording.split(&self.config.out, &call.target, &self.config.sound, between, keep) {
             Ok(done) => {
                 call.started = Instant::now() - Duration::from_millis(ms.saturating_sub(cut.start));
@@ -874,19 +1017,24 @@ impl Autopilot<'_> {
                 self.closed(&name, exe.as_deref(), keep, done);
                 self.control.happened("recording.started", folder, exe.as_deref());
                 say(format!("● {name}: началась следующая встреча"));
+                Some(keep)
             }
             Err(e) => {
                 journal::error("call.split_failed", json!({ "app": name, "text": e.to_string() }));
                 say(format!("{name}: не удалось разделить встречи: {e}"));
+                None
             }
         }
     }
 
     /// Запись сохранена или удалена.
-    fn closed(&self, name: &str, app: Option<&str>, keep: bool, done: Ended) {
+    fn closed(&mut self, name: &str, app: Option<&str>, keep: bool, done: Ended) {
         say(format!("■ {name}: {}", done.text));
         if let Some(folder) = done.folder {
             self.control.happened("recording.stopped", folder, app);
+        }
+        if done.unsaved {
+            self.rescue.at_ms = Some(0);
         }
         if done.call_dead && keep {
             let text =
@@ -899,26 +1047,114 @@ impl Autopilot<'_> {
         let Some(mut call) = self.calls.remove(&e.id) else { return };
         let name = call.target.name();
         if let Some(watch) = call.watch.take() {
-            let (exe, habits) = watch.finish(e.reason == "call-ended");
+            let (exe, habits, topic) = watch.finish(e.reason == "call-ended");
+            keep_topic(call.recording.folder(), &exe, topic);
             self.habits.insert(exe, habits);
         }
-        match call.recording.finish(e.tail_ms, e.keep, e.reason) {
+        let (app, recording) = (call.target.exe().map(str::to_owned), call.recording);
+        if e.reason != "failed" {
+            self.trouble.remove(&e.id);
+            let (folder, keep, signal) = (recording.folder().to_owned(), e.keep, self.control.signal.clone());
+            // поток может и не запуститься, а писать дальше уже нельзя
+            recording.stop();
+            let work = move || {
+                let done = recording.finish(e.tail_ms, e.keep, e.reason).map_err(|e| e.to_string());
+                signal.set();
+                done
+            };
+            let work = std::thread::Builder::new().name("закрытие".into()).stack_size(256 * 1024).spawn(work);
+            match work {
+                Ok(work) => self.partings.push(Parting { name, app, folder, keep, work }),
+                // файлы дочитает спасение: метка в папке осталась
+                Err(error) => self.lost(&name, &error.to_string(), false),
+            }
+            return;
+        }
+        // поток записи уже остановился сам, ждать нечего
+        match recording.finish(e.tail_ms, e.keep, e.reason) {
             Ok(done) => {
                 self.trouble.remove(&e.id);
-                self.closed(&name, call.target.exe(), e.keep, done);
+                self.closed(&name, app.as_deref(), e.keep, done);
+                // закончилась сама и без ошибки: компьютер спал
+                if app.is_none() {
+                    self.control.notify("Запись закончена", "Компьютер спал. Записанное до сна сохранено.");
+                }
+                // созвон мог пережить сон: сверяем микрофоны сразу и пишем его новой встречей
+                self.control.signal.set();
             }
             Err(error) => {
-                journal::error("call.failed", json!({ "app": name, "text": error.to_string() }));
-                say(format!("■ {name}: запись закрыта с ошибкой: {error}"));
-                // записанное до сбоя спасаем сразу, не дожидаясь перезапуска
-                if let Err(e) = store::recover_all(&self.config.out) {
-                    journal::error("recording.recover_failed", json!({ "text": e.to_string() }));
-                }
-                self.config.options.fail_at = 0;
-                if e.reason == "failed" {
-                    self.failed(e.id, &name, &error.to_string());
-                }
+                // о сбое посреди созвона скажет `failed`, второе уведомление о том же ни к чему
+                self.lost(&name, &error.to_string(), true);
+                self.failed(e.id, &name, &error.to_string());
             }
+        }
+    }
+
+    /// Подводит итог записям, которые закрылись. `wait` — программа выходит, дождаться всех.
+    fn part(&mut self, wait: bool) {
+        let (done, rest) = std::mem::take(&mut self.partings).into_iter().partition(|p| wait || p.work.is_finished());
+        self.partings = rest;
+        for p in done {
+            let Parting { name, app, keep, work, .. } = p;
+            match work.join().unwrap_or_else(|_| Err("поток закрытия упал".into())) {
+                Ok(done) => self.closed(&name, app.as_deref(), keep, done),
+                Err(error) => self.lost(&name, &error, false),
+            }
+        }
+    }
+
+    /// Запись закрылась с ошибкой: записанное спасаем сразу, не дожидаясь перезапуска. `told` — о сбое скажут без нас.
+    fn lost(&mut self, name: &str, error: &str, told: bool) {
+        journal::error("call.failed", json!({ "app": name, "text": error }));
+        say(format!("■ {name}: запись закрыта с ошибкой: {error}"));
+        self.rescue.at_ms = Some(0);
+        self.rescue.told |= told;
+        self.rescue();
+        self.config.options.fail_at = 0;
+    }
+
+    /// Закрывает записи, оборванные сбоем. Что не поддалось, пробует снова: место на диске появится,
+    /// папка вернётся, а ждать ради этого перезапуска незачем.
+    fn rescue(&mut self) {
+        let now = self.ms();
+        if self.rescue.at_ms.is_none_or(|at| now < at) {
+            return;
+        }
+        // эти закроются сами
+        let closing: Vec<&Path> = self.partings.iter().map(|p| p.folder.as_path()).collect();
+        let mut found = store::recover_all(&self.config.out, &closing).unwrap_or_else(|e| store::Rescued {
+            failed: vec![(name_of(&self.config.out), e.to_string())],
+            ..Default::default()
+        });
+        found.live.retain(|dir| self.calls.values().all(|c| c.recording.folder() != dir.as_path()));
+        for (folder, app) in found.saved {
+            self.control.happened("recording.stopped", folder, app.as_deref());
+        }
+        if found.failed.is_empty() && found.live.is_empty() {
+            let past = std::mem::take(&mut self.rescue);
+            if past.told && past.count > 0 {
+                self.control.notify("Запись сохранена", "Всё, что было записано до сбоя, на месте.");
+            }
+            return;
+        }
+        let r = &mut self.rescue;
+        r.count += 1;
+        let wait_s = if r.count < 12 { 5 * u64::from(r.count) } else { 600 };
+        r.at_ms = Some(now + wait_s * 1000);
+        if r.failed != found.failed {
+            for (folder, text) in &found.failed {
+                journal::error("recording.recover_failed", json!({ "folder": folder, "text": text, "wait_s": wait_s }));
+            }
+            r.failed = found.failed;
+        }
+        if let Some((folder, text)) = r.failed.first().filter(|_| !r.told) {
+            r.told = true;
+            let more = if r.failed.len() > 1 {
+                format!(" Всего таких записей: {}.", r.failed.len())
+            } else {
+                String::new()
+            };
+            self.control.notify("Запись не закрыта", &format!("{folder}: {text}.{more} Попробую снова сам."));
         }
     }
 
@@ -1041,7 +1277,8 @@ impl Seen {
         if due {
             self.pulse = Some(Instant::now());
             let u = usage();
-            journal::debug(
+            // по этой отметке разбор журнала видит и зависание, и утечку, поэтому она есть и в обычном журнале
+            journal::info(
                 "app.alive",
                 json!({ "calls": calls, "cpu_ms": u.cpu_ms, "in_ram_mb": u.in_ram_mb, "private_mb": u.private_mb }),
             );

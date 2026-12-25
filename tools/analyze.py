@@ -127,9 +127,15 @@ def check_run(run, now, report):
     events = run.events
     if run.start and not run.stop and not run.alive:
         report.add(BAD, events[-1], "Reco перестал работать без нормальной остановки: сбой, снятие процесса или отключение питания")
+    # версия 0.1.9 писала отметку «жив» только в подробный журнал
+    marked = any(e.name == "app.alive" for e in events)
     for a, b in zip(events, events[1:]):
-        if b.t - a.t > PULSE + timedelta(minutes=2) and b.name != "system.slept":
-            report.add(ODD, b, f"в журнале тишина {(b.t - a.t).total_seconds() / 60:.0f} минут, а отметка должна быть каждые 10")
+        if b.t - a.t <= PULSE + timedelta(minutes=2) or b.name == "system.slept":
+            continue
+        if not marked:
+            report.add(NOTE, b, "отметок «жив» в журнале нет: зависание, утечку и расход в ожидании по нему не увидеть")
+            break
+        report.add(ODD, b, f"в журнале тишина {(b.t - a.t).total_seconds() / 60:.0f} минут, а отметка должна быть каждые 10")
     for e in events:
         if e.name in ERRORS:
             report.add(BAD, e, f"{ERRORS[e.name]}: {e.d.get('app', '')} {e.d.get('text', '')}".rstrip())
@@ -138,6 +144,8 @@ def check_run(run, now, report):
             report.add(BAD, e, f"сбой связи с окном: {e.d.get('text', '')}")
         elif e.name == "system.slept" and e.d["calls"]:
             report.add(ODD, e, f"компьютер спал {secs(e.d['ms'])} во время записи")
+        elif e.name == "call.slept":
+            report.add(NOTE, e, f"{e.d['app']}: компьютер спал {secs(e.d['gap_ms'])}, встреча закончена на этом месте")
         elif e.name == "mic.missed":
             if e.d["came"]:
                 report.add(ODD, e, f"о микрофоне узнали только при сверке, до 10 с встречи могло пропасть: {', '.join(e.d['came'])}")
@@ -242,6 +250,12 @@ def check_call(call, run, report):
         report.add(NOTE, end, f"{what}: {why}, {secs(d['duration_ms'])}")
         return
     gaps = lost(call)
+    # после версии 0.1.9 дыры в захвате программы закрывает звук устройства, это уже не потеря
+    patched = (details.get("call") or {}).get("patched_ms")
+    if patched is not None:
+        gaps = [e for e in gaps if e.d["track"] != "app"]
+        if patched >= 1_000:
+            report.add(NOTE, end, f"{what}: Windows не отдавала звук программы {secs(patched)}, закрыто звуком устройства")
     for track in sorted({e.d["track"] for e in gaps}):
         own = [e for e in gaps if e.d["track"] == track]
         total, first = sum(e.d["filled_ms"] for e in own), own[0]
@@ -319,7 +333,7 @@ def check_between(calls, report):
                 report.add(ODD, call.start, f"{call.app}: новая запись через {pause:.0f} с после {before.folder}, похоже на одну встречу из двух частей")
         last[call.app] = call
         for e in call.of("call.seam", next=True):
-            by = {"title": "по окну", "calendar": "по календарю"}[e.d["by"]]
+            by = {"title": "по окну", "calendar": "по календарю", "user": "по просьбе не сохранять"}[e.d["by"]]
             report.add(NOTE, e, f"{call.app}: следующая встреча началась через {secs(e.d['start_ms'] - e.d['end_ms'])} после {call.folder}, записи разделены {by}")
 
 

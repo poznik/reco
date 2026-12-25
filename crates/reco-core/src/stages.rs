@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 
-use crate::people;
+use crate::{files, library, people};
 
 /// Неудачи обработки. Файл служебный, внешние программы его не читают.
 pub const FILE: &str = ".reco.json";
@@ -78,17 +78,18 @@ pub fn update(folder: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io
         return Ok(());
     }
     if all == json!({}) {
-        return fs::remove_file(folder.join(FILE));
+        return files::remove(&folder.join(FILE));
     }
     let temp = folder.join(".reco.json.tmp");
     fs::write(&temp, all.to_string())?;
-    fs::rename(temp, folder.join(FILE))
+    files::replace(&temp, &folder.join(FILE))
 }
 
 fn trouble(state: &Value, task: Task) -> Option<Trouble> {
     let v = &state[task.name()];
     Some(Trouble {
-        tries: v["tries"].as_u64()? as u32,
+        // в испорченном файле может стоять любое число
+        tries: v["tries"].as_u64()?.min(1_000) as u32,
         next: v["next"].as_u64(),
         kind: v["kind"].as_str().unwrap_or_default().into(),
         text: v["text"].as_str().unwrap_or_default().into(),
@@ -108,8 +109,7 @@ pub fn again(folder: &Path, task: Task) -> Option<Value> {
 pub fn ask_again(folder: &Path, task: Task, with: Value) -> io::Result<()> {
     update(folder, |all| {
         all.remove(task.name());
-        let list = all.entry("again").or_insert_with(|| json!({}));
-        list[task.name()] = with;
+        library::section(all, "again").insert(task.name().into(), with);
     })
 }
 
@@ -299,6 +299,8 @@ mod tests {
         assert_eq!(fail(&d, Task::Text, "key", "", false, now).unwrap().next, None);
         fail(&d, Task::Text, "empty", "", false, now).unwrap();
         assert_eq!(step(&d, ALL, now), Step::Nothing, "молчание — не сбой");
+        fs::write(d.join(FILE), format!(r#"{{"text": {{"tries": {}, "kind": "engine"}}}}"#, u64::MAX)).unwrap();
+        assert_eq!(fail(&d, Task::Text, "engine", "сбой", true, now).unwrap().next, None, "счётчик испорчен");
         fs::remove_dir_all(d).unwrap();
     }
 

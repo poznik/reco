@@ -32,7 +32,7 @@ fn main() {
         Some("list") => list(),
         Some("mic-check") => mic_check(),
         Some("trace") if args.len() == 3 => trace(&args[1], args[2].parse().unwrap_or(100)),
-        Some("recover") if args.len() == 2 => store::recover_all(args[1].as_ref()).map_err(Into::into),
+        Some("recover") if args.len() == 2 => store::recover_all(args[1].as_ref(), &[]).map(|_| ()).map_err(Into::into),
         _ => {
             println!("{HELP}");
             Ok(())

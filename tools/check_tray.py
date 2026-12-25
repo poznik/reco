@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 import numpy as np
 
 import analyze
-from check_capture import BIN, RATE, WORK, app, call, meetings, only, pcm, run
+from check_capture import BIN, NO_ROOM, RATE, WORK, app, call, meetings, only, pcm, run
 
 EXE = str(BIN / "reco.exe")
 user32 = ctypes.WinDLL("user32")
@@ -31,6 +31,10 @@ user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WP
 
 class IconId(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("hwnd", wintypes.HWND), ("id", wintypes.UINT), ("guid", ctypes.c_byte * 16)]
+
+
+# на слабом компьютере расшифровка идёт в разы дольше: во столько раз терпеливее ждём событий
+SLOW = float(os.environ.get("RECO_SLOW") or 1)
 
 
 class Reco:
@@ -52,7 +56,7 @@ class Reco:
 
     def start(self):
         before = len(self.events("app.started"))
-        self.process = subprocess.Popen([self.exe, "--home", str(self.home), "--mic-from-output", *map(str, self.extra)],
+        self.process = subprocess.Popen([self.exe, "--home", str(self.home), *NO_ROOM, *map(str, self.extra)],
                                         env={**os.environ, **self.env})
         atexit.register(self.process.kill)  # упавшая проверка не оставляет за собой запущенный Reco
         self.wait("app.started", count=before + 1)
@@ -74,7 +78,7 @@ class Reco:
         return found
 
     def wait(self, name, seconds=12, count=1):
-        end = time.monotonic() + seconds
+        end = time.monotonic() + seconds * SLOW
         while time.monotonic() < end:
             found = self.events(name)
             if len(found) >= count:
@@ -397,13 +401,12 @@ def wall(meta, key):
     return datetime.fromisoformat(meta[key]).timestamp()
 
 
-def beat(folder, meta):
-    """Когда внутри секунды щёлкает поддельный созвон, по часам ПК."""
+def beats(folder, meta):
+    """Когда внутри секунды щёлкал поддельный созвон, по часам ПК."""
     track = np.abs(pcm(folder / "call.opus"))
     loud = np.flatnonzero(track > 60)
     starts = loud[np.flatnonzero(np.diff(loud, prepend=-RATE) > RATE // 2)][1:]
-    return np.median((starts / RATE + wall(meta, "started") - starts[0] / RATE - wall(meta, "started") + 0.5) % 1) - 0.5 \
-        + (starts[0] / RATE + wall(meta, "started")) % 1
+    return (starts / RATE + wall(meta, "started")) % 1
 
 
 def next_call():
@@ -425,7 +428,8 @@ def next_call():
         for name in "mic", "call":
             real, said = len(pcm(folder / f"{name}.opus")) / RATE, meta["reco"][name]["file"]["duration_ms"] / 1000
             assert abs(real - said) <= 0.05, f"{folder.name}/{name}: в файле {real:.2f} с, в meta.json {said:.2f} с"
-    shift = (beat(b, second) - beat(a, first) + 0.5) % 1 - 0.5
+    # на занятом компьютере сам созвон запинается посреди встречи, поэтому сравниваются соседние щелчки
+    shift = (beats(b, second)[0] - beats(a, first)[-1] + 0.5) % 1 - 0.5
     assert abs(shift) <= 0.06, f"вторая запись сдвинута на {shift * 1000:.0f} мс"
     text = (reco.home / "logs").glob("*.jsonl").__next__().read_text("utf-8")
     assert "Ретро" not in text and "на связи" not in text, "заголовок окна попал в журнал"
@@ -450,6 +454,60 @@ def unwanted():
     reasons = [m["stop_reason"] for _, m in reco.saved()]
     assert reasons == ["next-call", "app-exited"] and len(list((reco.home / "meetings").iterdir())) == 2, reasons
     return "«Не сохранять» на второй встрече первую не трогает, третья снова пишется"
+
+
+def brink():
+    exe = app("brink")
+    reco = Reco("brink", [exe], tail_seconds=8)
+    fake = call(exe, 24, "--window", 1, 0, 99, "Программа", "--window", 2, 0, 8, "Встреча · А", "--mic-off", 8, 10,
+                "--window", 3, 14, 99, "Встреча · Б")
+    reco.wait("call.mic", count=2)
+    # микрофон снова занят, а окна следующей встречи ещё нет: та же она или другая, не знает никто
+    ask(reco, "discard", id=ask(reco, "state")["calls"][0]["id"])
+    fake.wait()
+    reco.wait("call.ended", count=2)
+    reco.quit()
+    _, meta = only(reco.home / "meetings")
+    assert meta["stop_reason"] == "next-call" and 6 <= meta["duration_seconds"] <= 9.5, meta
+    assert reco.events("call.seam")[0]["d"]["by"] == "user", reco.events("call.seam")
+    assert "Удалена только последняя встреча" in [e["d"]["title"] for e in reco.events("tray.notice")]
+    return "«Не сохранять» через миг после перехода: прошлая встреча осталась"
+
+
+def titled():
+    """Название из заголовка окна: он важнее времени в календаре."""
+    exe, now, name = app("title"), time.time(), os.environ["RECO_CALENDAR_PIPE"] + "-title"
+    # три встречи на одно время, а позвали на четвёртую. Следующая — одна из трёх, и по времени она не первая
+    events = [event("Планёрка", now - 60), event("Обзор бюджета", now - 60, link=None), event("Ретро по теплицам", now - 60, people=[], link=None)]
+    Calendar(lambda q: {"events": events, "missing": []}, name)
+    reco = Reco("title", [exe], start=False)
+    reco.env = {"RECO_CALENDAR_PIPE": name}
+    reco.start()
+    fake = call(exe, 46, "--window", 1, 0, 99, "Программа: я.сам · в сети", "--window", 2, 0, 2, "abc-defg-hij", "--window", 2, 2, 9, "Срочный разбор",
+                "--mic-off", 9, 14, "--window", 3, 14, 40, "(2) Ретро по теплицам и поливу", "--mic-off", 40, 99)
+    reco.wait("call.ended")
+    matched = lambda: [(e["d"]["live"], e["d"]["topic"], e["d"]["by_topic"], e["d"]["found"]) for e in reco.events("calendar.matched")]
+    end = time.time() + 40
+    while (True, "window", True, True) not in matched() and time.time() < end:
+        time.sleep(0.2)
+    live = ask(reco, "state")["calls"]
+    assert live and (True, "window", True, True) in matched(), (live, matched())
+    folder = reco.home / "meetings" / live[0]["folder"]
+    draft = json.loads((folder / ".reco.json").read_text("utf-8"))
+    assert draft["calendar"]["title"] == "Ретро по теплицам" and "meta.json" not in os.listdir(folder), draft
+    fake.wait()
+    reco.wait("call.ended", count=2)
+    end = time.time() + 10
+    while len([m for m in matched() if not m[0]]) < 2 and time.time() < end:
+        time.sleep(0.2)
+    reco.quit()
+    (_, first), (_, second) = reco.saved()
+    assert first["reco"]["window"] == {"title": "Срочный разбор", "names": True} and "calendar" not in first and first["title"] is None, first
+    assert first["reco"]["other_event"]["title"] in ("Планёрка", "Обзор бюджета"), first
+    assert second["calendar"]["title"] == "Ретро по теплицам", second
+    text = "".join(p.read_text("utf-8") for p in (reco.home / "logs").glob("*.jsonl"))
+    assert not re.search("Срочный|Ретро|Планёрка|Обзор", text), "тема попала в журнал"
+    return "четвёртая встреча названа по окну, а не по календарю; похожая нашлась ещё во время записи"
 
 
 def by_calendar():
@@ -605,7 +663,7 @@ def idle():
 def journal():
     since = datetime.now().astimezone() - timedelta(minutes=10)
     expected = {"pause": None, "stop": "не сохранена по просьбе", "quiet": None, "manual": None, "off": None, "countdown": None, "again": None, "hurry": None, "float": None,
-                "next": "разделены по окну", "unwanted": "не сохранена по просьбе", "agenda": "разделены по календарю",
+                "next": "разделены по окну", "unwanted": "не сохранена по просьбе", "agenda": "разделены по календарю", "brink": "не сохранена по просьбе", "title": "разделены по окну",
                 "fail": "запись прервалась ошибкой", "choose": "мало места на диске"}
     for name, text in expected.items():
         runs, _, found, _ = analyze.analyze(WORK / name, since, tests=True)
@@ -618,5 +676,5 @@ def journal():
 
 if __name__ == "__main__":
     run({"пауза": paused, "отсчёт": countdown, "стоп при отсчёте": stop_countdown, "стоп посреди созвона": stopped, "не записывать до": quiet, "запись вручную": manual,
-         "следующая сразу": next_call, "не сохранять вторую": unwanted, "стык по календарю": by_calendar, "сбой записи": failed, "виджет": floating, "выбор программ": chosen, "выключение Windows": shutdown},
-        {"простой": idle, "кнопки виджета": buttons, "разбор журнала": journal})
+         "следующая сразу": next_call, "не сохранять вторую": unwanted, "не сохранять на стыке": brink, "название из окна": titled, "стык по календарю": by_calendar, "сбой записи": failed, "виджет": floating, "выбор программ": chosen, "выключение Windows": shutdown},
+        {"простой": idle, "кнопки виджета": buttons, "разбор журнала": journal}, common=True)

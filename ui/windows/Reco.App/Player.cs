@@ -244,7 +244,7 @@ public sealed partial class Player
 
     private void Start(double at, bool on)
     {
-        if (Recording)
+        if (Recording || Held)
         {
             return;
         }
@@ -355,6 +355,9 @@ public sealed partial class Player
             track.Live(live);
         }
     }
+
+    /// <summary>Файлы встречи сейчас переезжают: включённый звук помешал бы.</summary>
+    public bool Held { get; set; }
 
     public void Close()
     {
