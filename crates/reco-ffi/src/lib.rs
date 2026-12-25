@@ -76,6 +76,7 @@ fn obey(q: &Value) -> Answer {
             None => library::search(&w.root(), need("q")?),
         }
         .into()),
+        "speech" => Ok(library::speech(&w.root(), need("name")?).into()),
         "alike" => Ok(json!(people::alike(&w.root(), need("id")?, need("who")?))),
         "export" => {
             let on = |key: &str| q[key].as_bool().unwrap_or(false);

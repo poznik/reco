@@ -201,6 +201,38 @@ fn guess<'a>(print: &Print, known: &Known<'a>, not: &Value) -> Guess<'a> {
 pub struct Change {
     pub id: String,
     pub files: Value,
+    /// Прежние отказы от имён, если правка меняла и их.
+    pub not: Option<Value>,
+}
+
+impl Change {
+    /// Ещё одна правка той же встречи: прежний вид — тот, что был до первой из них.
+    fn add(&mut self, undo: &Value) {
+        // расшифровка пишется заново из остальных файлов, хранить её прежний вид незачем
+        for (name, old) in undo.as_object().into_iter().flatten().filter(|(name, _)| *name != "transcript.md") {
+            if self.files.get(name).is_none() {
+                self.files[name] = old.clone();
+            }
+        }
+    }
+
+    pub fn json(&self) -> Value {
+        let mut v = json!({ "id": self.id, "files": self.files });
+        if let Some(not) = &self.not {
+            v["not"] = not.clone();
+        }
+        v
+    }
+}
+
+/// Сводит правки одной встречи в одну.
+pub fn join(all: &mut Vec<Change>, more: Vec<Change>) {
+    for change in more {
+        match all.iter_mut().find(|c| c.id == change.id) {
+            Some(first) => first.add(&change.files),
+            None => all.push(change),
+        }
+    }
 }
 
 /// Итог узнавания, для окна и журнала. Имён в `judged` нет.
@@ -246,7 +278,8 @@ pub fn recognize(root: &Path, busy: &dyn Fn(&str) -> bool, dropped: &BTreeSet<St
             open.filter_map(|v| Some((v, guess(v.print.as_ref()?, &known, &room.not[&v.n])))).collect();
         open.sort_by(|a, b| b.1.best.total_cmp(&a.1.best));
         let mut like = Map::new();
-        let (mut files, mut touched) = (Map::new(), false);
+        let mut change = Change { id: room.id.clone(), files: json!({}), not: None };
+        let mut touched = false;
         for (voice, mut g) in open {
             if let (Some(name), Some(print)) = (voice.name.as_deref(), &voice.print)
                 && g.verdict != Verdict::Sure
@@ -268,10 +301,7 @@ pub fn recognize(root: &Path, busy: &dyn Fn(&str) -> bool, dropped: &BTreeSet<St
                 match library::put_name(&root.join(&room.id), &voice.n, now, true) {
                     Ok(undo) => {
                         touched = true;
-                        // прежний вид — тот, что был до первой из правок
-                        for (name, old) in undo.as_object().into_iter().flatten() {
-                            files.entry(name.clone()).or_insert_with(|| old.clone());
-                        }
+                        change.add(&undo);
                     }
                     Err(e) => report.failed.push((room.id.clone(), e.to_string())),
                 }
@@ -286,9 +316,7 @@ pub fn recognize(root: &Path, busy: &dyn Fn(&str) -> bool, dropped: &BTreeSet<St
             }
         }
         if touched {
-            // расшифровка пишется заново из остальных файлов, хранить её прежний вид незачем
-            files.remove("transcript.md");
-            report.changed.push(Change { id: room.id.clone(), files: files.into() });
+            report.changed.push(change);
         }
         let like = if like.is_empty() { Value::Null } else { like.into() };
         if like != room.like
@@ -315,7 +343,55 @@ pub fn hush(root: &Path) -> io::Result<()> {
     ids(root).iter().filter(|id| asked(id)).try_for_each(|id| keep(&root.join(id), "like", Value::Null))
 }
 
-/// Возвращает встречи, которые исправил [`recognize`].
+/// Меняет имя человека во всех встречах: и там, где его назвал человек, и там, где Reco. Имя, которое уже
+/// носит другой, объединяет обоих. Не вышло в одной встрече — остальные возвращаются к прежнему.
+pub fn rename(root: &Path, old: &str, new: &str) -> io::Result<Vec<Change>> {
+    let mut done = Vec::new();
+    for id in ids(root) {
+        let mut change = Change { id, files: json!({}), not: None };
+        let result = rename_in(&root.join(&change.id), old, new, &mut change);
+        if change.not.is_some() || change.files.as_object().is_some_and(|f| !f.is_empty()) {
+            done.push(change);
+        }
+        if let Err(e) = result {
+            let undo: Vec<Value> = done.iter().map(Change::json).collect();
+            restore(root, &undo.into())?;
+            return Err(e);
+        }
+    }
+    Ok(done)
+}
+
+fn rename_in(folder: &Path, old: &str, new: &str, change: &mut Change) -> io::Result<()> {
+    // без расшифровки подписывать нечего
+    if folder.join("transcript.json").is_file() {
+        let speakers = read_json(&folder.join("speakers.json")).unwrap_or_default();
+        for (n, _) in Names::read(&speakers).voices.iter().filter(|(_, name)| *name == old) {
+            let n = n.to_string();
+            change.add(&library::put_name(folder, &n, Some(new), talk::is_auto(&speakers, &n))?);
+        }
+        // собеседника без номера голоса тоже могли назвать
+        if library::name_of(folder, "them").as_deref() == Some(old) {
+            change.add(&library::set_name(folder, "them", Some(new))?);
+        }
+    }
+    // «Нет, это не он» относится к человеку, а не к буквам его имени
+    let was = stages::state(folder)["not"].take();
+    let mut now = was.clone();
+    for list in now.as_object_mut().into_iter().flat_map(Map::values_mut).filter_map(Value::as_array_mut) {
+        if list.iter().any(|n| n == old) {
+            list.retain(|n| n != old && n != new);
+            list.push(new.into());
+        }
+    }
+    if now != was {
+        keep(folder, "not", now)?;
+        change.not = Some(was);
+    }
+    Ok(())
+}
+
+/// Возвращает встречи, которые исправили [`recognize`] и [`rename`].
 pub fn restore(root: &Path, changed: &Value) -> io::Result<Vec<String>> {
     let mut done = Vec::new();
     for c in changed.as_array().into_iter().flatten() {
@@ -323,6 +399,9 @@ pub fn restore(root: &Path, changed: &Value) -> io::Result<Vec<String>> {
         let folder = library::folder(root, id)?;
         library::restore(&folder, &c["files"])?;
         library::repaint(&folder)?;
+        if let Some(not) = c.get("not") {
+            keep(&folder, "not", not.clone())?;
+        }
         done.push(id.to_owned());
     }
     Ok(done)
@@ -473,6 +552,10 @@ mod tests {
         fn names(&self, id: &str) -> Vec<Option<String>> {
             let r = room(&self.0, id).unwrap();
             r.voices.into_iter().map(|v| v.name.map(|n| if v.auto { format!("{n}*") } else { n })).collect()
+        }
+
+        fn ids(&self) -> Vec<String> {
+            ids(&self.0)
         }
 
         fn look(&self) -> Report {
@@ -664,6 +747,59 @@ mod tests {
         library::set_name(&h.0.join("2026.12.21-1000"), "1", Some("Анна")).unwrap();
         h.look();
         assert_eq!(h.names("2026.12.24-1000"), some(&["Анна*", ""]));
+    }
+
+    #[test]
+    fn человек_переименован_везде_и_возвращается() {
+        let h = Home::new("rename");
+        let new = h.meeting("2026.12.24-1000", &[(ANNA, 60.0), (VERA, 60.0)]);
+        let old = h.meeting("2026.12.20-1000", &[(VERA, 40.0), (NEAR, 40.0)]);
+        let asked = h.meeting("2026.12.18-1000", &[(MAYBE, 40.0)]);
+        library::set_name(&new, "1", Some("Анна")).unwrap();
+        h.look();
+        refuse(&asked, "1", "Анна", true).unwrap();
+        h.look();
+        let before = [&new, &old].map(|f| fs::read_to_string(f.join("speakers.json")).unwrap());
+        let mut done = rename(&h.0, "Анна", "Анна Липова").unwrap();
+        assert_eq!(done.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), h.ids());
+        assert_eq!(
+            (h.names("2026.12.24-1000"), h.names("2026.12.20-1000")),
+            (some(&["Анна Липова", ""]), some(&["", "Анна Липова*"]))
+        );
+        assert!(fs::read_to_string(old.join("summary.md")).unwrap().contains("- Анна Липова: план"));
+        join(&mut done, h.drop(&["Анна"]).changed);
+        assert!(stages::state(&asked)["like"].is_null(), "отказ действует и на новое имя");
+        let undo: Vec<Value> = done.iter().map(Change::json).collect();
+        restore(&h.0, &undo.into()).unwrap();
+        assert!(h.drop(&["Анна Липова"]).changed.is_empty());
+        assert_eq!([&new, &old].map(|f| fs::read_to_string(f.join("speakers.json")).unwrap()), before);
+        assert_eq!(stages::state(&asked)["not"], json!({ "1": ["Анна"] }));
+        assert!(rename(&h.0, "Никто", "Кто-то").unwrap().is_empty());
+    }
+
+    #[test]
+    fn имя_другого_человека_объединяет_двоих() {
+        let h = Home::new("merge");
+        for (id, name, voice) in [("2026.12.20-1000", "Анна", ANNA), ("2026.12.21-1000", "Аня", MAYBE)] {
+            library::set_name(&h.meeting(id, &[(voice, 60.0)]), "1", Some(name)).unwrap();
+        }
+        let done: Vec<Value> = rename(&h.0, "Аня", "Анна").unwrap().iter().map(Change::json).collect();
+        let people = list(&h.0);
+        assert_eq!((people.len(), &people[0]["prints"], &people[0]["meetings"]), (1, &2.into(), &2.into()));
+        // обратно расходятся те же двое, а не все Анны
+        restore(&h.0, &done.into()).unwrap();
+        assert_eq!((h.names("2026.12.20-1000"), h.names("2026.12.21-1000")), (some(&["Анна"]), some(&["Аня"])));
+    }
+
+    #[test]
+    fn сбой_посреди_переименования_возвращает_прежнее() {
+        let h = Home::new("broken");
+        library::set_name(&h.meeting("2026.12.24-1000", &[(ANNA, 60.0)]), "1", Some("Анна")).unwrap();
+        let bad = h.meeting("2026.12.20-1000", &[(ANNA, 60.0)]);
+        library::set_name(&bad, "1", Some("Анна")).unwrap();
+        fs::write(bad.join("transcript.json"), "{}").unwrap();
+        assert!(rename(&h.0, "Анна", "Вера").is_err());
+        assert_eq!(h.names("2026.12.24-1000"), some(&["Анна"]));
     }
 
     #[test]

@@ -35,6 +35,8 @@ class IconId(ctypes.Structure):
 
 # на слабом компьютере расшифровка идёт в разы дольше: во столько раз терпеливее ждём событий
 SLOW = float(os.environ.get("RECO_SLOW") or 1)
+# замечание analyze.py о расходе при записи
+COST = "% ядра, цель до"
 
 
 class Reco:
@@ -485,7 +487,8 @@ def titled():
     reco.start()
     fake = call(exe, 46, "--window", 1, 0, 99, "Программа: я.сам · в сети", "--window", 2, 0, 2, "abc-defg-hij", "--window", 2, 2, 9, "Срочный разбор",
                 "--mic-off", 9, 14, "--window", 3, 14, 40, "(2) Ретро по теплицам и поливу", "--mic-off", 40, 99)
-    reco.wait("call.ended")
+    # микрофон вернулся на 14-й секунде, новому окну верят через 8: раньше 22-й секунды запись не разделится
+    reco.wait("call.ended", 30)
     matched = lambda: [(e["d"]["live"], e["d"]["topic"], e["d"]["by_topic"], e["d"]["found"]) for e in reco.events("calendar.matched")]
     end = time.time() + 40
     while (True, "window", True, True) not in matched() and time.time() < end:
@@ -696,6 +699,22 @@ def idle():
     return f"за 12 с процессор {end['cpu_ms']:.0f} мс, память {end['in_ram_mb']:.1f} МБ в ОЗУ, {end['private_mb']:.1f} МБ выделено"
 
 
+def cost():
+    """Цель по процессору проверяется здесь: в общей ступени Reco осматривает микрофоны на каждый чужой созвон."""
+    exe, since = app("cost"), datetime.now().astimezone() - timedelta(seconds=5)
+    reco = Reco("cost", [exe])
+    call(exe, 24).wait()
+    reco.wait("call.ended")
+    reco.quit()
+    first, *_, last = reco.events("call.levels")
+    spent = last["d"]["cpu_ms"] - first["d"]["cpu_ms"]
+    share = spent / (datetime.fromisoformat(last["t"]) - datetime.fromisoformat(first["t"])).total_seconds() / 10
+    over = [what for _, _, what, _ in analyze.analyze(reco.home, since, tests=True)[2] if COST in what]
+    # цель задана для обычного ПК, слабый её не держит
+    assert SLOW > 1 or not over, over
+    return f"{share:.1f} % ядра"
+
+
 def journal():
     since = datetime.now().astimezone() - timedelta(minutes=10)
     expected = {"pause": None, "stop": "не сохранена по просьбе", "quiet": None, "manual": None, "off": None, "countdown": None, "again": None, "hurry": None, "popups": None, "float": "название поправил человек",
@@ -704,7 +723,8 @@ def journal():
     for name, text in expected.items():
         runs, _, found, _ = analyze.analyze(WORK / name, since, tests=True)
         # событие об отпущенном микрофоне Windows изредка теряет сама
-        lines = [f"{kind} {what}" for kind, _, what, _ in found if not what.startswith("Windows промолчала")]
+        # расход меряет cost(): здесь он завышен соседними созвонами
+        lines = [f"{kind} {what}" for kind, _, what, _ in found if not what.startswith("Windows промолчала") and COST not in what]
         ok = runs and len(lines) <= (3 if text else 0) and any((text or "") in line for line in lines or [""])
         assert ok, f"{name}: ждали {text or 'тишины'}, есть {lines}"
     return "оба нарочных сбоя, удаления, деления и правка названия названы, в остальных работах замечаний нет"
@@ -713,4 +733,4 @@ def journal():
 if __name__ == "__main__":
     run({"пауза": paused, "отсчёт": countdown, "стоп при отсчёте": stop_countdown, "стоп посреди созвона": stopped, "не записывать до": quiet, "запись вручную": manual,
          "следующая сразу": next_call, "не сохранять вторую": unwanted, "не сохранять на стыке": brink, "название из окна": titled, "всплывающее окно": popups, "стык по календарю": by_calendar, "сбой записи": failed, "виджет": floating, "выбор программ": chosen, "выключение Windows": shutdown},
-        {"простой": idle, "кнопки виджета": buttons, "разбор журнала": journal}, common=True)
+        {"простой": idle, "расход записи": cost, "кнопки виджета": buttons, "разбор журнала": journal}, common=True)

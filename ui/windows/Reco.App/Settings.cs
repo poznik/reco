@@ -164,12 +164,13 @@ public sealed partial class SettingsPage : IPage
         left = true;
         Hub.Ticked -= Learn;
         watch.Drop();
+        replies?.Drop();
         Api.Call("close");
     }
 
     public void Go(string section)
     {
-        Section = section;
+        (Section, Person) = (section, null);
         turn++;
         toSummary = false;
         checks.Clear();
@@ -213,11 +214,18 @@ public sealed partial class SettingsPage : IPage
             return;
         }
 
+        Hush();
+        replies?.Drop();
+        replies = null;
         live.Clear();
         watch.Stop();
         body = new StackPanel { Spacing = 4, Padding = narrow ? new Thickness(16, 16, 16, 40) : new Thickness(36, 24, 36, 56) };
         scroll.Content = Ui.Page(body, 860);
-        Add(Ui.Title(Sections.First(s => s.Id == Section).Name).With(t => t.Margin = new Thickness(0, 0, 0, 8)));
+        if (Person is null || Hub.Settings is null)
+        {
+            Add(Ui.Title(Sections.First(s => s.Id == Section).Name).With(t => t.Margin = new Thickness(0, 0, 0, 8)));
+        }
+
         blind = Hub.Settings is null ? Hub.Alive : null;
         if (blind == true)
         {

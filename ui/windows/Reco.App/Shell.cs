@@ -274,7 +274,7 @@ public sealed partial class Shell : Window
         Records.Close();
         Records = new Records(this, id);
         Offer();
-        Show(at switch { SettingsPage s => new SettingsPage(this, s.Section), SetupPage => new SetupPage(this), _ => Records });
+        Show(at switch { SettingsPage s => new SettingsPage(this, s.Section).With(n => n.Meet(s.Person)), SetupPage => new SetupPage(this), _ => Records });
     }
 
     // ---------- клавиши ----------

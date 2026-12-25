@@ -194,10 +194,14 @@ public sealed partial class MeetingView
 
 public sealed partial class SettingsPage
 {
-    private (string Name, double To, long Grace)? heard;
-
     private void Voices()
     {
+        if (Person is { } one)
+        {
+            OnePerson(one);
+            return;
+        }
+
         var split = Hub.Settings.Is("voices");
         Add(Note("Назови собеседника один раз, и Reco подпишет его в других встречах. Образцы голосов хранятся только на этом ПК."));
         Add(Setting.Of(Glyph.People, "Разделять собеседников по голосам", "Отдельная модель, добавляет время к расшифровке",
@@ -264,12 +268,13 @@ public sealed partial class SettingsPage
                 return;
             }
 
-            place.Child = all.Count > 0 ? Group(all.Select(p => Familiar(p, place)))
+            place.Child = all.Count > 0 ? Group(all.Select(Familiar))
                 : Ui.Box(Ui.Columns(16, "auto *", Ui.Icon(Glyph.Person, 18), Ui.Text("Пока никого. Назови собеседника в любой встрече.", color: "text2")), 16);
         });
     }
 
-    private Setting Familiar(JsonNode p, Border place)
+    /// <summary>Человек в списке: щелчок открывает его реплики.</summary>
+    private Grid Familiar(JsonNode p)
     {
         var name = p.Str("name") ?? "";
         var last = DateTime.TryParseExact((p.Str("last") ?? "").PadRight(10)[..10], "yyyy.MM.dd", null, System.Globalization.DateTimeStyles.None, out var at)
@@ -277,44 +282,28 @@ public sealed partial class SettingsPage
         Button? hear = null;
         if (p["sample"] is JsonObject sample)
         {
-            hear = Ui.Tool(Glyph.Play, "Послушать голос", () => Hear(name, sample)).Named($"Послушать голос: {name}");
-            var sign = hear.Content.As<FontIcon>();
-            live.Add(() => sign.Glyph = heard?.Name == name ? Glyph.Stop : Glyph.Play);
-        }
-
-        var forget = Ui.Push("Забыть", () => shell.Try(async () =>
-        {
-            var prints = await Api.Ask("forget_voice", ("name", name));
-            Known(place);
-            shell.Toast("Голос забыт. Имена в прошлых встречах остались", "Вернуть", () => shell.Try(async () =>
+            var (id, from, to) = (sample.Str("id") ?? "", sample.Num("start") / 1000, sample.Num("end") / 1000);
+            hear = Ui.Tool(Glyph.Play, "Послушать голос", () => Hear(name, id, from, Math.Min(to, from + Player.Most)));
+            var (sign, seen) = (hear.Content.As<FontIcon>(), (bool?)null);
+            void Follow()
             {
-                await Api.Ask("remember_voice", ("prints", prints?.DeepClone()));
-                Known(place);
-            }));
-        })).Named($"Забыть голос: {name}");
-        return new Setting(Ui.Icon(Glyph.Person, 18), name, $"{Say.Count((int)p.Num("meetings"), "встреча", "встречи", "встреч")}{last}, {Say.Count((int)p.Num("prints"), "образец", "образца", "образцов")} голоса", Ui.Row(4, hear, forget), card: false) { Folds = false };
-    }
+                var on = sounding?.Key == name;
+                if (on != seen)
+                {
+                    seen = on;
+                    sign.Glyph = on ? Glyph.Stop : Glyph.Play;
+                    hear.Named(on ? "Остановить" : "Послушать голос", tip: true).Named($"{(on ? "Остановить" : "Послушать голос")}: {name}");
+                }
+            }
 
-    private void Hear(string name, JsonNode sample)
-    {
-        var again = heard?.Name == name;
-        Api.Call("close");
-        heard = null;
-        if (!again)
-        {
-            var from = sample.Num("start") / 1000;
-            Api.Call("load", ("id", sample.Str("id")), ("at", from));
-            Api.Call("play", ("on", true));
-            heard = (name, Math.Min(sample.Num("end") / 1000, from + Player.Most), Environment.TickCount64 + 1500);
+            Follow();
+            live.Add(Follow);
         }
-    }
 
-    private void Hearing()
-    {
-        if (heard is { } h && Api.Call("deck") is var deck && (deck.Num("at") >= h.To || (!deck.Is("on") && Environment.TickCount64 > h.Grace)))
-        {
-            Api.Call("close");
-            heard = null;
-        }
+        var about = $"{Say.Count((int)p.Num("meetings"), "встреча", "встречи", "встреч")}{last}, {Say.Count((int)p.Num("prints"), "образец", "образца", "образцов")} голоса";
+        var words = Ui.Column(2, Ui.Text(name), Ui.Text(about, 12, "text2")).With(w => w.VerticalAlignment = VerticalAlignment.Center);
+        var open = Ui.Plain(Ui.Columns(16, "auto *", Ui.Icon(Glyph.Person, 18), words), () => Meet(name)).Named($"Реплики: {name}");
+        (open.HorizontalAlignment, open.HorizontalContentAlignment, open.MinHeight, open.Padding) = (HorizontalAlignment.Stretch, HorizontalAlignment.Stretch, 64, new Thickness(16, 12, 8, 12));
+        return Ui.Columns(4, "* auto", open, Ui.Row(4, hear, Pen(name)).With(r => (r.VerticalAlignment, r.Margin) = (VerticalAlignment.Center, new Thickness(0, 0, 12, 0))));
     }
 }

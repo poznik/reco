@@ -438,6 +438,37 @@ impl Queue {
         Ok(())
     }
 
+    /// Меняет имя человека во всех встречах. Ответ: сколько их и что вернёт [`Queue::restore_voice`].
+    pub fn rename_voice(&self, old: &str, new: &str) -> Result<Value, String> {
+        let _one = guard(&self.shared.swaps);
+        let new = new.split_whitespace().collect::<Vec<_>>().join(" ");
+        if new.is_empty() {
+            return Err("имя пустое".into());
+        }
+        let started = Instant::now();
+        let root = self.ground().0;
+        let mut all = people::rename(&root, old, &new).map_err(|e| e.to_string())?;
+        let count = all.iter().filter(|c| c.files.get("speakers.json").is_some()).count();
+        people::join(&mut all, self.recognize("rename", BTreeSet::from([old.to_owned()])).changed);
+        journal::info(
+            "voices.renamed",
+            json!({ "meetings": count, "touched": all.len(), "ms": started.elapsed().as_millis() as u64 }),
+        );
+        all.iter().for_each(|c| self.send(Order::Updated(root.join(&c.id))));
+        Ok(json!({ "name": new, "meetings": count, "was": all.iter().map(people::Change::json).collect::<Vec<_>>() }))
+    }
+
+    /// Отменяет [`Queue::rename_voice`]. `name` — имя, которое тогда поставили.
+    pub fn restore_voice(&self, was: &Value, name: &str) -> Result<(), String> {
+        let _one = guard(&self.shared.swaps);
+        let root = self.ground().0;
+        let mut ids: BTreeSet<String> = people::restore(&root, was).map_err(|e| e.to_string())?.into_iter().collect();
+        journal::info("voices.rename_undone", json!({ "meetings": ids.len() }));
+        ids.extend(self.recognize("restore", BTreeSet::from([name.to_owned()])).changed.into_iter().map(|c| c.id));
+        ids.iter().for_each(|id| self.send(Order::Updated(root.join(id))));
+        Ok(())
+    }
+
     /// Забывает голос человека. Ответ возвращает его через [`Queue::remember`].
     pub fn forget_voice(&self, name: &str) -> Result<Value, String> {
         let _one = guard(&self.shared.swaps);

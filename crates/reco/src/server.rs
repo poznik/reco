@@ -128,6 +128,8 @@ fn obey(core: &Core, what: &str, q: &Value) -> Answer {
             done
         }
         "people" => Ok(people::list(&root(core)).into()),
+        "rename_voice" => core.queue.rename_voice(need("name")?, need("to")?),
+        "restore_voice" => core.queue.restore_voice(&q["was"], need("name")?).map(|()| Value::Bool(true)),
         "forget_voice" => core.queue.forget_voice(need("name")?),
         "remember_voice" => core.queue.remember(&q["prints"]).map(|()| Value::Bool(true)),
         "summary" => edit(core, q, |f| library::set_summary(f, &q["sections"])),

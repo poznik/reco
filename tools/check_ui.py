@@ -314,8 +314,9 @@ def voices():
     before = {k: disk(reco, k, ".reco.json") for k in ("m03", "m05", "m08", "m09")}
     rehearse(
         reco, {"size": [1240, 860], "open": "--settings voices", "until": "Тимур Бережной", "wait": 400, **look("настройки")},
-        {"press": "Послушать голос: Марина Осокина", "wait": 1200}, {"press": "Послушать голос: Марина Осокина", "wait": 200},
-        {"press": "Забыть голос: Марина Осокина", "until": "Голос забыт"}, {"gone": "Марина Осокина"}, {"press": "Вернуть", "until": "Марина Осокина"},
+        {"press": "Послушать голос: Марина Осокина", "wait": 1200}, {"press": "Остановить: Марина Осокина", "wait": 200},
+        {"press": "Реплики: Марина Осокина", "until": "Нажми на реплику"}, {"press": "Забыть голос: Марина Осокина", "until": "Голос забыт"}, {"gone": "Марина Осокина"},
+        {"press": "Вернуть", "until": "Нажми на реплику"}, {"press": "К списку голосов", "until": "Узнавать знакомые голоса"},
         {"press": "Узнавать знакомые голоса", "wait": 300}, {"press": "Разделять собеседников по голосам", "until": "Нужно разделение"}, first="--settings")
     assert {k: disk(reco, k, ".reco.json")["prints"] for k in before} == {k: v["prints"] for k, v in before.items()}, "возврат вернул не все отпечатки"
     assert reco.settings()["know"] is False and reco.settings()["voices"] is False, reco.settings()
@@ -323,6 +324,82 @@ def voices():
     assert "Осокина" not in log and "Гречишников" not in log, "в журнал попало имя"
     reco.quit()
     return "фразы играют и останавливаются, имя ушло в другую встречу и вернулось, вопрос, поиск по человеку, забыть и вернуть"
+
+
+def person():
+    """Страница человека: реплики по встречам, прослушивание одной, поиск, новое имя везде, объединение двоих и возврат."""
+    def dress(reco):
+        heard(reco)
+        for track in ("mic", "call"):
+            (reco.home / "meetings" / reco.names["m11"] / f"{track}.opus").unlink()
+
+    reco = home("person", dress=dress)
+    m = reco.names
+    reco.wait("voices.matched")
+    look = lambda n: {"shot": str(SHOTS / f"p-{n}.png")} if SHOTS else {}
+    clock = lambda s: f"{s['start_ms'] // 60000}:{s['start_ms'] // 1000 % 60:02}"
+    names = {k: folder for k, folder in m.items() if (reco.home / "meetings" / folder / "speakers.json").exists()}
+    def files():
+        """Имена, кто их поставил, и итоги: всё, что меняет новое имя."""
+        out = {}
+        for k, folder in names.items():
+            cast, summary = disk(reco, k, "speakers.json"), reco.home / "meetings" / folder / "summary.md"
+            out[k] = (cast["names"], cast["voices"], cast.get("sources", {}).get("voices", {}), summary.read_text("utf-8").strip() if summary.exists() else None)
+        return out
+
+    def spoken(name):
+        """Реплики человека по файлам встреч."""
+        said = {k: [s for s in disk(reco, k, "transcript.json")["segments"] if s["speaker"] != "me" and disk(reco, k, "speakers.json")["voices"].get(str(s.get("voice"))) == name] for k in names}
+        return {k: v for k, v in said.items() if v}
+
+    marina, timur = spoken("Марина Осокина"), spoken("Тимур Бережной")
+    lines = sum(map(len, marina.values()))
+    long = max(marina["m03"], key=lambda s: s["end_ms"] - s["start_ms"])
+    short = min(marina["m03"], key=lambda s: s["end_ms"] - s["start_ms"])
+    lasts = (short["end_ms"] - short["start_ms"]) / 1000
+    word = "смен"
+    fit = [s["text"] for v in marina.values() for s in v if word in s["text"].lower()]
+    rest = [s["text"] for v in marina.values() for s in v if word not in s["text"].lower()]
+    before = files()
+    page = {"size": [1240, 860], "open": "--settings voices", "until": "Тимур Бережной", "wait": 300}
+    shot = rehearse(
+        reco, {**page, **look("список")}, {"press": "Реплики: Марина Осокина", "until": "Нажми на реплику", "wait": 400, "read": True, **look("страница")},
+        # длинная реплика звучит, пока её не остановят, короткая замолкает сама
+        {"press": f"Послушать: {clock(long)}, *", "wait": 2500, **look("звучит")}, {"press": f"Остановить: {clock(long)}, *", "wait": 200},
+        {"press": f"Послушать: {clock(short)}, *", "wait": int(lasts * 1000) + 900}, {"press": f"Послушать: {clock(short)}, *", "wait": 200},
+        # другая реплика занимает место прежней
+        {"press": f"Послушать: {clock(long)}, *", "wait": 1800}, {"press": f"Остановить: {clock(long)}, *"},
+        {"fill": ["Слова из реплик", word.upper()], "wait": 400, "read": True, **look("поиск")}, {"fill": ["Слова из реплик", "такого не говорили"], "until": "ничего нет"},
+        # проверочный файл пустой: окно говорит об этом и не ждёт
+        {"fill": ["Слова из реплик", marina["m06"][0]["text"][:40]], "wait": 300}, {"press": "Послушать: *", "until": "Звук этой встречи не открылся"},
+        {"fill": ["Слова из реплик", marina["m11"][0]["text"][:40]], "until": "звук удалён", **look("звук удалён")},
+        {"fill": ["Слова из реплик", ""], "wait": 400, "theme": "dark"}, {"until": "Нажми на реплику", "wait": 500, **look("тёмная")}, {"size": [600, 760], "wait": 500, "cut": True, **look("узкое")},
+        {"size": [1240, 860], "wait": 300}, {"press": "Открыть встречу: Запуск*", "until": "0:00 из 52:07"}, first="--settings")
+    head = f"{len(marina)} встреч"
+    assert any(w.startswith(head) and f", {lines} реплик" in w for w in shot[0]["text"]), (len(marina), lines, shot[0]["text"][:12])
+    assert fit and all(t in shot[1]["text"] for t in fit) and not any(t in shot[1]["text"] for t in rest), shot[1]["text"]
+    assert not [c for c in shot[2]["cut"] if not c.startswith("многоточие")], shot[2]["cut"]
+    played = [e["d"] for e in reco.events("window.replica")]
+    assert len(played) == 5 and played[0] == {"folder": m["m03"], "line": played[0]["line"], "seconds": round((long["end_ms"] - long["start_ms"]) / 1000, 1)}, played
+
+    # новое имя со страницы и возврат
+    rename = lambda name: [{"press": "Исправить имя: Марина Осокина", "wait": 400}, {"fill": ["Имя", name], "wait": 300}]
+    rehearse(reco, page, {"press": "Реплики: Марина Осокина", "until": "Нажми на реплику"}, *rename("  Марина   Новая "), {"wait": 100, **look("имя")}, {"press": "Применить", "until": "Марина Осокина теперь Марина Новая"},
+             {"until": "Нажми на реплику", "wait": 300, **look("новое имя")}, first="--settings")
+    assert spoken("Марина Новая") == marina and not spoken("Марина Осокина"), spoken("Марина Новая").keys()
+    rehearse(reco, page, {"press": "Исправить имя: Марина Новая", "wait": 400}, {"fill": ["Имя", "Марина Осокина"], "wait": 300}, {"press": "Применить", "until": "теперь Марина Осокина"}, first="--settings")
+    assert files() == before, "прежнее имя вернуло не всё"
+    # имя из списка и «Вернуть»
+    rehearse(reco, page, *rename("Марина Новая"), {"press": "Применить", "until": "теперь Марина Новая"}, {"press": "Вернуть", "until": "Марина Осокина"}, {"gone": "Марина Новая"}, first="--settings")
+    assert files() == before, "«Вернуть» вернуло не всё"
+    # два имени одного человека: предлагается с первых букв, объединяется и разделяется обратно
+    rehearse(reco, page, *rename("бережн"), {"press": "Тимур Бережной", "at": -1, "until": "станут одним человеком", "wait": 200, **look("объединить")},
+             {"press": "Объединить", "until": "Марина Осокина теперь Тимур Бережной"}, {"press": "Реплики: Тимур Бережной", "until": f", {lines + sum(map(len, timur.values()))} реплик"}, first="--settings")
+    assert not spoken("Марина Осокина") and spoken("Тимур Бережной").keys() == marina.keys() | timur.keys(), spoken("Тимур Бережной").keys()
+    log = "".join(p.read_text("utf-8") for p in (reco.home / "logs").glob("*.jsonl"))
+    assert "window.person" in log and not any(n in log for n in ("Осокина", "Новая", "Бережной")), "в журнал попало имя"
+    reco.quit()
+    return f"{lines} реплик в {len(marina)} встречах, реплика звучит и сама замолкает, поиск, новое имя и возврат без следа, объединение"
 
 
 def play():
@@ -783,7 +860,7 @@ def naming():
 CHECKS = {"имя с виджета": naming, "поиск": search, "проигрыватель": play, "настройки": settings, "выбор модели": choosing, "первая настройка": setup, "календари": calendars,
           "из трея": tray, "отсчёт в панели": closing_panel, "отсчёт в окне": closing_window, "ждёт созвона": waiting}
 # меню закрывается, когда вперёд выходит другое окно, а окна проверок делают это сами: эти идут по одному
-MENUS = {"правки": edits, "корзина": trash, "экспорт": export, "голоса": voices, "панель": panel, "разделить": split, "объединить": merge}
+MENUS = {"правки": edits, "корзина": trash, "экспорт": export, "голоса": voices, "страница человека": person, "панель": panel, "разделить": split, "объединить": merge}
 # память и скорость меряем без соседей
 ALONE = {"одно окно": single}
 
@@ -865,6 +942,7 @@ LOOK = {
         "look-merge", WIDE, {"open": "--meeting {m22}"}, {"press": "Ещё", "shot": "j1-меню"}, {"press": "Объединить с предыдущей…", "wait": 900, "shot": "j2-объединить"},
         {"theme": "dark", "shot": "j3-тёмная"}, {"press": "Объединить", "wait": 900, "shot": "j4-готово"}, {"press": "Вернуть", "wait": 900}, pair="torn"),
     "голоса": voices,
+    "страница человека": person,
     "запись": look_call,
     "ждёт созвона": waiting,
     "панель": lambda: shots(

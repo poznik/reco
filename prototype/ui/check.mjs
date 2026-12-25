@@ -77,6 +77,7 @@ for (const c of ['rec', 'idle', 'work', 'help', 'two', 'silent', 'ending', 'quie
 for (const c of ['rec', 'untitled', 'edit', 'nocal', 'paused', 'silent', 'two', 'ending', 'hidden']) for (const f of ['bar', 'row', 'card']) views.push(`widget.html?case=${c}&form=${f}`);
 for (const c of ['idle', 'start', 'tight']) views.push(`widget.html?case=${c}`);
 for (const s of ['apps', 'sound', 'text', 'voices', 'cal', 'keep', 'hooks']) for (const c of ['', 'err']) views.push(`settings.html?s=${s}&case=${c}`);
+views.push('settings.html?s=voices&who=' + encodeURIComponent('Марина Осокина'));
 for (const c of ['none', 'offer', 'ready', 'load', 'wait', 'fail']) views.push(`settings.html?s=upd&case=upd-${c}`);
 for (const v of 'abv') for (const c of ['', 'edit', 'err']) views.push(`summary.html?v=${v}&case=${c}`);
 for (const s of [1, 2, 3, 4, 5]) for (const c of ['', 'empty']) views.push(`setup.html?step=${s}&case=${c}`);
@@ -162,6 +163,8 @@ tests.push(
   ['a.html?case=update', 'кнопка обновляет и пропадает', `act('upd'); const busy = q('.upd').textContent.includes('Обновляю'); return busy && await till(() => !q('.upd') && q('.toast')) && q('.toast').textContent.includes('0.2.0')`],
   ['settings.html?s=upd&case=upd-fail', 'после неудачи обновление повторяется', `act('upd'); return await till(() => q('.inner').textContent.includes('Reco 0.2.0'))`],
   ['settings.html?s=upd', 'проверка обновлений отвечает', `act('upd-ask'); return await till(() => q('.inner').textContent.includes('только что'))`],
+  ['settings.html?s=voices', 'человек открывается, реплика играет, поиск сужает, имя меняется и возвращается', `act('v-open', '[data-arg="Марина Осокина"]'); const n = document.querySelectorAll('.line').length; act('v-say'); const on = document.querySelectorAll('.line.on').length === 1; act('v-say'); const off = !q('.line.on'); const i = q('#vq'); i.focus(); i.value = 'смен'; i.dispatchEvent(new Event('input', { bubbles: true })); const m = document.querySelectorAll('.line').length; act('v-name'); const r = q('#ren'); r.value = 'Марина Лесная'; r.dispatchEvent(new Event('input', { bubbles: true })); act('ren-go'); const now = q('h1').textContent; q('.toast .btn').click(); return n > m && m > 0 && on && off && now === 'Марина Лесная' && q('h1').textContent === 'Марина Осокина'`],
+  ['settings.html?s=voices', 'имя, которое уже есть, объединяет двоих', `const n = document.querySelectorAll('.sc.go').length; act('v-name', '[data-arg="Марина Осокина"]'); const i = q('#ren'); i.value = 'бер'; i.dispatchEvent(new Event('input', { bubbles: true })); act('ren-pick'); const t = q('#ren-go').textContent; act('ren-go'); return t === 'Объединить' && document.querySelectorAll('.sc.go').length === n - 1`],
   ['settings.html?s=hooks', 'хук проверяется на готовой встрече', `act('hook-test'); act('hook-run'); return q('#hook-out').textContent.includes('Код завершения 0')`],
   ['setup.html?', 'первая настройка проходится за 4 шага', `for (let i = 0; i < 4; i++) act('next'); return q('h1').textContent === 'Reco готов'`],
 );
@@ -182,7 +185,7 @@ tests.push(
   ['a.html?view=meeting&case=voices', 'узнанное имя подтверждается', `act('who', '.sp-s1'); act('voice-yes'); return cur().speakers.s1.auto === false && !q('.heard')`],
   ['a.html?view=meeting', 'из карточки имени открываются все реплики человека', `act('who', '.sp-s1'); act('person'); return S.person === 'Марина Осокина' && find().length === 6 && find().every(r => r.hits.every(h => spk(r.m, h.who) === S.person))`],
   ['a.html?', 'поиск по имени предлагает реплики человека, слова ищутся только у него', `S.q = 'осок'; draw(); q('.person').click(); const i = q('#q'); i.value = 'склад'; i.dispatchEvent(new Event('input', { bubbles: true })); const own = find().every(r => r.hits.every(h => spk(r.m, h.who) === 'Марина Осокина')); act('person', ':not([data-arg])'); return own && S.person === null`],
-  ['settings.html?s=voices', 'голос забывается и возвращается', `const n = () => document.querySelectorAll('[data-act="v-forget"]').length, a = n(); act('v-forget'); const b = n(); q('.toast .btn').click(); return b === a - 1 && n() === a`],
+  ['settings.html?s=voices', 'голос забывается и возвращается', `const n = () => document.querySelectorAll('.sc.go').length, a = n(); act('v-open'); const who = q('h1').textContent; act('v-forget'); const b = n(); q('.toast .btn').click(); const back = q('h1').textContent === who; act('v-back'); return b === a - 1 && back && n() === a`],
 );
 const seen1 = i => `(() => { const e = document.querySelector('[data-line="${i}"]'), r = e?.getBoundingClientRect(), b = e?.closest('[data-scroll]').getBoundingClientRect(), t = S.play.t; return !!e && e.classList.contains('now') && r.height > 0 && r.bottom > b.top && r.top < b.bottom && t >= cur().lines[${i}][0] && t < (cur().lines[${i} + 1]?.[0] ?? 1e9); })()`;
 const names = `[...document.querySelectorAll('.lane-names > div')].map(e => (e.querySelector('.who, .sp-me, .lane-more, .c2') || e).textContent.replace(/[\uE000-\uF8FF]/g, '').trim())`;

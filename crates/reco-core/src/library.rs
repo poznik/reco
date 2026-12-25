@@ -325,22 +325,41 @@ fn fold(text: &str) -> String {
     text.to_lowercase().replace('ё', "е")
 }
 
+/// Реплики одного человека во встрече и их места в расшифровке. `None` — его здесь нет.
+fn lines_of(folder: &Path, person: &str) -> Option<Vec<(usize, Segment)>> {
+    let names = Names::read(&read_json(&folder.join("speakers.json"))?);
+    if !names.voices.values().chain(&names.them).any(|n| n == person) {
+        return None;
+    }
+    let segments = talk::read(&read_json(&folder.join("transcript.json"))?)?;
+    let many = talk::many(&segments);
+    let own = |s: &Segment| !s.me && names.them(s.voice, many) == person;
+    let lines: Vec<(usize, Segment)> = segments.into_iter().enumerate().filter(|(_, s)| own(s)).collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
 /// Ищет слова в репликах одного человека. Без слов находит все его реплики.
 pub fn said(root: &Path, person: &str, query: &str) -> Vec<Value> {
     let query = fold(query.trim());
     share(&ids(root), |id| {
+        let mut lines = lines_of(&root.join(id), person)?;
+        lines.retain(|(_, s)| fold(&s.text).contains(&query));
+        let hit = |(i, s): &(usize, Segment)| json!({ "i": i, "start": s.start, "name": person, "text": s.text });
+        let hits: Vec<Value> = lines.iter().take(HITS).map(hit).collect();
+        (!hits.is_empty()).then(|| json!({ "id": id, "hits": hits, "total": lines.len() }))
+    })
+}
+
+/// Все реплики человека по встречам, свежие первыми: прочитать и послушать. `sound` — звук собеседников ещё на месте.
+pub fn speech(root: &Path, person: &str) -> Vec<Value> {
+    share(&ids(root), |id| {
         let folder = root.join(id);
-        let names = Names::read(&read_json(&folder.join("speakers.json"))?);
-        if !names.voices.values().chain(&names.them).any(|n| n == person) {
-            return None;
-        }
-        let segments = talk::read(&read_json(&folder.join("transcript.json"))?)?;
-        let many = talk::many(&segments);
-        let own = |s: &Segment| !s.me && names.them(s.voice, many) == person && fold(&s.text).contains(&query);
-        let found = || segments.iter().enumerate().filter(|(_, s)| own(s));
-        let hit = |(i, s): (usize, &Segment)| json!({ "i": i, "start": s.start, "name": person, "text": s.text });
-        let hits: Vec<Value> = found().take(HITS).map(hit).collect();
-        (!hits.is_empty()).then(|| json!({ "id": id, "hits": hits, "total": found().count() }))
+        let line = |(i, s): (usize, Segment)| json!({ "i": i, "start": s.start, "end": s.end, "text": s.text });
+        let lines: Vec<Value> = lines_of(&folder, person)?.into_iter().map(line).collect();
+        let known = Known::read(&folder);
+        let started = text(&known.meta["started"]).or_else(|| started_by_name(id));
+        Some(json!({ "id": id, "title": known.title(), "started": started, "sound": folder.join(TRACKS[1]).is_file(),
+            "lines": lines }))
     })
 }
 

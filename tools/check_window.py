@@ -27,7 +27,9 @@ SEED = int(os.environ.get("RECO_SEED") or 1)
 SECONDS = int(os.environ.get("RECO_SECONDS") or 45)
 # уводит из окна, качает, пишет в систему или запускает чужое
 SKIP = ["Скачать", "Запускать вместе", "хук", "Проверить", "Слушать", "Открыть", "Изменить…", "Добавить программу", "Другая программа", "люч",
-        "Заменить", "Codex", "Claude", "Anthropic", "DeepSeek", "Amanu", "Папка встреч", "Обновить"]
+        "Заменить", "Codex", "Claude", "Anthropic", "DeepSeek", "Amanu", "Папка встреч", "Обновить",
+        # настоящие встречи из Amanu и программа, которая держит микрофон за проверочный созвон
+        "Перенести", "NVIDIA"]
 # и то, что закрывает саму проверку
 LEAVE = ["Закрыть", "Свернуть окно", "Развернуть"]
 CALLS = ["Стоп", "Не сохранять", "Удалить запись", "Пауза", "Остановить"]
@@ -304,11 +306,13 @@ def offline():
 
 def steady(kind):
     """Одни и те же экраны по кругу: после разгона и уборки память окна не растёт."""
-    reco = home(f"steady-{kind}", know=True)
+    reco = home(f"steady-{kind}", know=True, dress=check_ui.heard if kind == "человек" else None)
     m = reco.names
     round_ = {
         "встречи": [{"open": f"--meeting {m[n]}", "wait": 150} for n in ("m03", "m05", "m03", "m05")],
         "настройки": [{"open": f"--settings {n}", "wait": 120} for n in ("apps", "sound", "text", "voices", "keep", "hooks", "updates")],
+        "человек": [step for name in ("Марина Осокина", "Тимур Бережной") for step in (
+            {"open": "--settings voices", "until": name}, {"press": f"Реплики: {name}", "until": "Нажми на реплику"}, {"fill": ["Слова из реплик", "а"], "wait": 100})],
         "меню": [step for _ in range(4) for step in ({"press": "Ещё", "wait": 150}, {"press": "Копировать итоги", "wait": 100})],
         "поиск": [{"search": w, "wait": 250} for w in ("отходы", "", "а", "")]}[kind]
     first = [{"size": [1240, 860], "until": "Сегодня"}, {"open": f"--meeting {m['m03']}", "wait": 500}]
@@ -350,7 +354,7 @@ def fits(width, height):
 
 
 SIZES = {f"размер {w}×{h}": partial(fits, w, h) for w, h in ((520, 640), (760, 600), (1100, 760), (1440, 900))}
-STEADY = {f"память, {k}": partial(steady, k) for k in ("встречи", "настройки", "меню", "поиск")}
+STEADY = {f"память, {k}": partial(steady, k) for k in ("встречи", "настройки", "человек", "меню", "поиск")}
 WALKS = {f"{name} {n}": partial(wander, n + 10 * k, first, stops) for k, (name, first, stops) in enumerate([
     ("окно", "--main", False), ("окно и запись", "--main", True), ("настройки", "--settings", False), ("панель", "--panel 1500,1000", True),
     ("первая настройка", "--setup", False)]) for n in range(1, 1 + int(os.environ.get("RECO_WALKS") or 1))}

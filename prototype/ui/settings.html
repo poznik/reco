@@ -21,6 +21,12 @@
   .tmpl { display: grid; gap: 2px; padding: 4px 16px 16px 52px; } .tmpl h3 { display: flex; align-items: center; gap: 8px; font: 600 14px/20px var(--font); margin-top: 10px; } .tmpl h3 .ic { color: var(--text-3); }
   pre { margin: 0; padding: 10px 12px; border-radius: 4px; background: var(--info-bg); font: 12px/18px var(--mono); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; } code { font: 12px/18px var(--mono); overflow-wrap: anywhere; }
   .runs { width: 100%; border-collapse: collapse; } .runs td { padding: 6px 12px 6px 0; vertical-align: top; } .runs tr + tr td { border-top: 1px solid var(--divider); }
+  .sc.go { padding: 0 8px 0 0; } .sc.go > .open { grid-column: 1 / 3; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: center; min-height: 64px; padding: 12px 0 12px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .sc.go:hover { background: var(--subtle-hover); } .sc.go .open .ic { width: 20px; text-align: center; font-size: 18px; }
+  .crumb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 12px; min-width: 0; } .crumb .up { margin-left: -11px; min-height: 40px; height: auto; color: var(--text-2); } .crumb h1 { min-width: 0; overflow-wrap: anywhere; } .who-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; } .who-head .c2 { flex: 1 1 260px; }
+  .inner > * { min-width: 0; } .said-head { display: flex; align-items: center; gap: 8px; margin: 20px 0 6px; min-width: 0; } .said-head button { min-width: 0; } .said-head .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; } .said-head .c3 { white-space: nowrap; }
+  .line { position: relative; display: grid; grid-template-columns: 16px 48px minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 16px; border: 0; background: none; color: inherit; font: 14px/20px var(--font); text-align: left; cursor: pointer; overflow: hidden; } .line + .line { border-top: 1px solid var(--divider); } .line:hover { background: var(--subtle-hover); } .line.on { background: var(--accent-soft); } .line .ic { font-size: 12px; line-height: 20px; color: var(--text-2); } .line.on .ic { color: var(--accent-text); } .line .at { color: var(--text-2); font: 12px/20px var(--font-small); } .line.mute { cursor: default; } .line.mute:hover { background: none; }
+  .line.on::after { content: ''; position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--accent); transform-origin: left; animation: said var(--len) linear; } @keyframes said { from { transform: scaleX(0); } }
+  .ren { width: 320px; display: grid; gap: 12px; } .ren .field { width: 100%; } .ren .opts { display: grid; gap: 4px; }
   .tabsel { display: none; }
   .usage { display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; background: var(--ctl-stroke-b); } .usage i { display: block; }
   @media (max-width: 859px) {
@@ -40,7 +46,7 @@ const SEC = { apps: ['pc', 'Программы'], sound: ['mic', 'Звук'], te
 const bad = P.get('case') === 'err';
 const C = {
   s: SEC[P.get('s')] ? P.get('s') : 'text', apps: { room: 1, roll: 1, dove: 1, hall: 1, hear: 0 }, mic: 'app', call: 'app', test: null,
-  models: { giga3: 100, giga4: bad ? -43 : 43, para3: 0 }, model: 'giga3', gpu: false, voices: true, know: true, forgot: [], heard: null, vmodel: true,
+  models: { giga3: 100, giga4: bad ? -43 : 43, para3: 0 }, model: 'giga3', gpu: false, voices: true, know: true, forgot: [], heard: null, who: P.get('who'), vq: '', said: null, vmodel: true,
   via: 'claude', back: 'ollama', chk: bad ? { sum: 'err', cal: 'off' } : {}, tmpl: false, cals: { work: 1, home: 0, bday: 0 }, audio: 'days', days: 14, hook: null, hookOut: false, auto: true, every: 'day', asking: false,
 };
 const sc = (icon, name, desc, ctl, sub = '', cls = '') => `<div class="card sc">${ic(icon)}<div><div>${name}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div><div class="ctl ${cls}">${ctl}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
@@ -72,10 +78,10 @@ const VIEWS = {
     ${sc('swap', 'Запасной вариант', 'Включится, если основной ответил ошибкой или закончился лимит', `${sel('back', [['ollama', 'Ollama, qwen3 8b'], ['key', 'DeepSeek, по ключу'], ['none', 'Не нужен']], C.back)}${C.back === 'none' ? '' : `<button class="btn" data-act="check" data-arg="back">Проверить</button>`}`, result('back'))}
     <div class="card">${sc('edit', 'Что писать в каждом разделе', 'Заголовки закреплены: по ним итоги читают другие программы', `<button class="btn" data-act="tmpl">${C.tmpl ? 'Свернуть' : 'Изменить'}</button>`).replace('card sc', 'sc')}
       ${C.tmpl ? `<div class="tmpl">${[['О чём была встреча', 'Два-три предложения: тема, главный вывод, дата следующего шага.'], ['Ключевые моменты', 'До семи пунктов. Цифры и сроки сохраняй.'], ['Решения', 'Только то, с чем согласились вслух.'], ['Задачи', 'Кто, что, к какому сроку. Без исполнителя тоже записывай.'], ['Открытые вопросы', 'Что обсудили и не решили.']].map(([h, t]) => `<h3>${h}${ic('key', 's12')}</h3><textarea class="field" rows="2" aria-label="${h}">${t}</textarea>`).join('')}<div class="row-flex wrap" style="margin-top:12px"><button class="btn accent" data-act="tmpl-save">Сохранить</button><button class="btn" data-act="say" data-arg="Показан пример итогов на последней встрече">Попробовать на встрече…</button><button class="btn subtle" data-act="say" data-arg="Шаблон возвращён к исходному">Вернуть исходный</button></div></div>` : ''}</div>`,
-  voices: () => { const all = voices().filter(v => !C.forgot.includes(v.name)); return `<h1 class="t-title">Голоса</h1><p class="note">Назови собеседника один раз, и Reco подпишет его в других встречах. Образцы голосов хранятся только на этом ПК.</p>
+  voices: () => { if (C.who) return personHtml(C.who); const all = voices().filter(v => !C.forgot.includes(v.name)); return `<h1 class="t-title">Голоса</h1><p class="note">Назови собеседника один раз, и Reco подпишет его в других встречах. Образцы голосов хранятся только на этом ПК.</p>
     ${sc('people', 'Разделять собеседников по голосам', 'Отдельная модель, добавляет время к расшифровке', tog('voices', C.voices), '', 'keep')}
     ${sc('mic', 'Узнавать знакомые голоса', C.voices ? 'Уверен — подпишет сам, сомневается — спросит' : 'Нужно разделение по голосам', C.voices ? tog('know', C.know) : tog('know', false).replace('<input', '<input disabled'), '', 'keep')}
-    <h2>Знакомые голоса</h2>${all.length ? `<div class="card group">${all.map(v => `<div class="sc">${ic('person')}<div><div>${esc(v.name)}</div><div class="d">${plural(v.n, 'встреча', 'встречи', 'встреч')}, последняя ${v.last === TODAY ? 'сегодня' : dayMonth(v.last)}</div></div><div class="ctl keep"><button class="btn subtle icon" data-act="v-hear" data-arg="${esc(v.name)}" title="Послушать голос" aria-label="Послушать голос: ${esc(v.name)}">${ic(C.heard === v.name ? 'stop' : 'play')}</button><button class="btn" data-act="v-forget" data-arg="${esc(v.name)}" aria-label="Забыть голос: ${esc(v.name)}">Забыть</button></div></div>`).join('')}</div>` : `<div class="card sc">${ic('person')}<div class="c2">Пока никого. Назови собеседника в любой встрече.</div><span></span></div>`}`; },
+    <h2>Знакомые голоса</h2>${all.length ? `<div class="card group">${all.map(v => { const n = esc(v.name); return `<div class="sc go"><button class="open" data-act="v-open" data-arg="${n}" aria-label="Реплики: ${n}">${ic('person')}<span><span>${n}</span><span class="d" style="display:block">${plural(v.n, 'встреча', 'встречи', 'встреч')}, последняя ${v.last === TODAY ? 'сегодня' : dayMonth(v.last)}</span></span></button><div class="ctl keep"><button class="btn subtle icon" data-act="v-hear" data-arg="${n}" title="Послушать голос" aria-label="Послушать голос: ${n}">${ic(C.heard === v.name ? 'stop' : 'play')}</button><button class="btn subtle icon" data-act="v-name" data-arg="${n}" title="Исправить имя" aria-label="Исправить имя: ${n}">${ic('edit')}</button></div></div>`; }).join('')}</div>` : `<div class="card sc">${ic('person')}<div class="c2">Пока никого. Назови собеседника в любой встрече.</div><span></span></div>`}`; },
   cal: () => `<h1 class="t-title">Календари</h1><p class="note">Отсюда берутся тема и участники. На запуск записи календарь не влияет.</p>
     ${sc('calendar', '<a href="https://github.com/poznik/wincal-pub" target="_blank" rel="noopener" style="color:var(--accent-text)">WinCal</a>', 'Только чтение, пароли от почты вводить не нужно', `<button class="btn" data-act="check" data-arg="cal">Проверить</button>`, result('cal'))}
     <h2>Где искать встречу</h2><div class="card group" ${C.chk.cal === 'off' ? 'style="opacity:.55"' : ''}>${[['work', 'Рабочий', '14 событий на этой неделе'], ['home', 'Домашний', '3 события на этой неделе'], ['bday', 'Дни рождения', 'События на весь день Reco пропускает']].map(([k, n, d]) => `<div class="sc">${ic('calendar')}<div>${n}<div class="d">${d}</div></div><div class="ctl keep">${tog('cal:' + k, C.cals[k])}</div></div>`).join('')}</div>`,
@@ -105,11 +111,44 @@ const VIEWS = {
     ${sc('history', 'Проверять обновления', '', sel('every', [['hour', 'Раз в час'], ['day', 'Раз в день'], ['week', 'Раз в неделю']], C.every))}`;
   },
 };
+/* Страница человека: его реплики по встречам, каждую можно послушать */
+const spoken = name => S.meetings.flatMap(m => { const keys = keysOf(m, name).filter(k => !m.speakers[k].group); return keys.length ? [{ m, all: speech(m).filter(l => keys.includes(l.k)) }] : []; });
+function personHtml(name) {
+  const all = spoken(name), n = esc(name), q = norm(C.vq.trim()), found = all.map(r => ({ m: r.m, lines: r.all.filter(l => norm(l.t).includes(q)) })).filter(r => r.lines.length);
+  return `<div class="crumb"><button class="btn subtle t-title up" data-act="v-back" title="К списку голосов">Голоса</button><i class="ic c3" aria-hidden="true">\uE76C</i><h1 class="t-title">${n}</h1><button class="btn subtle icon" data-act="v-name" data-arg="${n}" title="Исправить имя" aria-label="Исправить имя: ${n}">${ic('edit')}</button></div>
+    <div class="who-head"><span class="c2">${plural(all.length, 'встреча', 'встречи', 'встреч')}, ${plural(all.reduce((x, r) => x + r.all.length, 0), 'реплика', 'реплики', 'реплик')}. Нажми на реплику, чтобы услышать её.</span><button class="btn" data-act="v-forget" data-arg="${n}">Забыть голос</button></div>
+    <div class="search"><input class="field" id="vq" data-k="vq" placeholder="Слова из реплик" aria-label="Слова из реплик" value="${esc(C.vq)}" autocomplete="off">${ic('search')}</div>
+    ${found.map(({ m, lines }) => `<section><div class="said-head"><a class="btn subtle" style="min-width:0;margin-left:-11px" href="${page('a.html', { view: 'meeting' })}" title="Открыть встречу"><span class="t">${esc(topicOf(m))}</span></a><span class="t-caption c3 num">${dayMonth(m.date)}, ${m.start}</span>${m.noaudio ? '<span class="t-caption c3">звук удалён</span>' : ''}</div>
+      <div class="card">${lines.map(l => { const id = m.id + ':' + l.i, on = C.said === id, words = `<span class="at num">${clock(l.a)}</span><span>${hl(l.t, C.vq)}</span>`; return m.noaudio ? `<div class="line mute"><span></span>${words}</div>` : `<button class="line ${on ? 'on' : ''}" data-act="v-say" data-arg="${id}" data-len="${l.b - l.a}" style="--len:${l.b - l.a}s" aria-label="${on ? 'Остановить' : 'Послушать'}: ${clock(l.a)}, ${esc(l.t)}">${ic(on ? 'stop' : 'play')}${words}</button>`; }).join('')}</div></section>`).join('') || `<div class="empty">${ic('search')}<div class="c2">По запросу «${esc(C.vq)}» ничего нет</div></div>`}`;
+}
+const others = name => voices().map(v => v.name).filter(n => n !== name);
+function renNote() {
+  const old = flyout.dataset.name, v = $('#ren').value.replace(/\s+/g, ' ').trim(), both = others(old).includes(v);
+  $('#ren-note').textContent = both ? `«${v}» уже есть. Два голоса станут одним человеком.` : 'Имя поменяется во всех расшифровках и итогах этого человека.';
+  $('#ren-go').textContent = both ? 'Объединить' : 'Применить'; $('#ren-go').disabled = !v || v === old;
+  const parts = norm(v).split(' ').filter(Boolean), fit = v && v !== old && !both ? others(old).filter(o => parts.every(p => norm(o).split(' ').some(w => w.startsWith(p)))).slice(0, 4) : [];
+  $('#ren-opts').innerHTML = fit.map(o => `<button class="btn" style="justify-content:flex-start" data-act="ren-pick" data-arg="${esc(o)}">${ic('person', 's14')}${esc(o)}</button>`).join('');
+}
+function renGo() {
+  const old = flyout.dataset.name, now = $('#ren').value.replace(/\s+/g, ' ').trim(); if (!now || now === old) return;
+  const was = structuredClone(S.meetings), who = C.who, n = spoken(old).length;
+  S.meetings.forEach(m => Object.values(m.speakers).forEach(s => { if (s.name === old) s.name = now; }));
+  if (C.who) C.who = now; closeFly(); draw();
+  toast(`${old} теперь ${now}, ${plural(n, 'встреча', 'встречи', 'встреч')}`, 'Вернуть', () => { S.meetings = was; C.who = who; draw(); });
+}
+document.addEventListener('input', ev => { if (ev.target.id === 'vq') { C.vq = ev.target.value; C.said = null; draw(); } if (ev.target.id === 'ren') renNote(); });
+document.addEventListener('keydown', ev => { if (ev.target.id === 'ren' && ev.key === 'Enter') renGo(); });
+let saidT;
 Object.assign(Acts, {
+  'v-open': el => { C.who = el.dataset.arg; C.vq = ''; C.heard = null; draw(); $('.content').scrollTop = 0; },
+  'v-back': () => { C.who = C.said = null; C.vq = ''; draw(); },
+  'v-say': el => { const id = el.dataset.arg; clearTimeout(saidT); C.said = C.said === id ? null : id; draw(); if (C.said) saidT = setTimeout(() => { C.said = null; draw(); }, el.dataset.len * 1000); },
+  'v-name': el => { const n = el.dataset.arg, f = fly(el, `<div class="ren"><b class="t-strong">Исправить имя</b><input class="field" id="ren" autofocus aria-label="Имя" placeholder="Имя и фамилия" value="${esc(n)}" autocomplete="off"><div class="opts" id="ren-opts"></div><span class="t-caption c2" id="ren-note"></span><button class="btn accent" id="ren-go" data-act="ren-go">Применить</button></div>`); f.dataset.name = n; $('#ren').select(); renNote(); },
+  'ren-pick': el => { $('#ren').value = el.dataset.arg; renNote(); $('#ren-go').focus(); }, 'ren-go': renGo,
   'v-hear': el => { const n = el.dataset.arg; C.heard = C.heard === n ? null : n; draw(); if (C.heard) setTimeout(() => { if (C.heard === n) { C.heard = null; draw(); } }, 4000); },
-  'v-forget': el => { const n = el.dataset.arg; C.forgot.push(n); draw(); toast('Голос забыт. Имена в прошлых встречах остались', 'Вернуть', () => { C.forgot = C.forgot.filter(x => x !== n); draw(); }); },
+  'v-forget': el => { const n = el.dataset.arg, who = C.who; C.forgot.push(n); C.who = null; draw(); toast('Голос забыт. Имена в прошлых встречах остались', 'Вернуть', () => { C.forgot = C.forgot.filter(x => x !== n); C.who = who; draw(); }); },
   'upd-ask': () => { C.asking = true; draw(); setTimeout(() => { C.asking = false; UPD.at = 'только что'; draw(); }, 900); },
-  'sec': el => { C.s = el.dataset.arg; draw(); $('.content').scrollTop = 0; }, 'say': el => toast(el.dataset.arg), 'tmpl': () => { C.tmpl = !C.tmpl; draw(); }, 'tmpl-save': () => { C.tmpl = false; draw(); toast('Шаблон сохранён, следующие итоги будут по нему'); },
+  'sec': el => { C.s = el.dataset.arg; C.who = C.said = null; draw(); $('.content').scrollTop = 0; }, 'say': el => toast(el.dataset.arg), 'tmpl': () => { C.tmpl = !C.tmpl; draw(); }, 'tmpl-save': () => { C.tmpl = false; draw(); toast('Шаблон сохранён, следующие итоги будут по нему'); },
   'check': el => { const k = el.dataset.arg; C.chk[k] = 'wait'; draw(); setTimeout(() => { C.chk[k] = k; draw(); }, 1100); }, 'fix-model': () => { C.chk.sum = 'wait'; draw(); setTimeout(() => { C.chk.sum = 'sum'; draw(); }, 900); },
   'test': () => { C.test = 'run'; draw(); setTimeout(() => { C.test = 'ok'; draw(); }, 3000); },
   'm-pick': el => { C.model = el.dataset.arg; draw(); toast('Новые встречи расшифрует ' + MODELS.text.find(m => m.id === C.model).name); }, 'm-del': el => { C.models[el.dataset.arg] = 0; draw(); toast('Модель удалена с диска'); },
