@@ -505,19 +505,55 @@ def titled():
     assert first["reco"]["window"] == {"title": "Срочный разбор", "names": True} and "calendar" not in first and first["title"] is None, first
     assert first["reco"]["other_event"]["title"] in ("Планёрка", "Обзор бюджета"), first
     assert second["calendar"]["title"] == "Ретро по теплицам", second
+    said = [(e["d"]["from"], e["d"]["why"]) for e in reco.events("name.chosen")]
+    assert ("window", "window") in said and ("calendar", "topic") in said, said
     text = "".join(p.read_text("utf-8") for p in (reco.home / "logs").glob("*.jsonl"))
     assert not re.search("Срочный|Ретро|Планёрка|Обзор", text), "тема попала в журнал"
     return "четвёртая встреча названа по окну, а не по календарю; похожая нашлась ещё во время записи"
 
 
+def popups():
+    """Всплывающее окно и напоминание о следующей встрече не отменяют верно выбранное событие календаря."""
+    exe, now, name = app("popups"), time.time(), os.environ["RECO_CALENDAR_PIPE"] + "-popups"
+    Calendar(lambda q: {"events": [event("Планёрка", now - 60), event("Вечером", now + 5 * 3600)], "missing": []}, name)
+    reco = Reco("popups", [exe], start=False)
+    reco.env = {"RECO_CALENDAR_PIPE": name}
+    reco.start()
+    fake = call(exe, 42, "--window", 1, 0, 99, "Программа: я.сам · в сети", "--window", 2, 0, 31, "Встреча · abc-defg-hij",
+                "--popup", 7, 22, 29, "Меню окна", "--window", 8, 25, 32, "Скоро следующая", "--mic-off", 31, 99, "--sound-until", 31)
+    ended = reco.wait("call.ended", 60)
+    fake.wait()
+    end = time.time() + 10
+    while [e["d"]["live"] for e in reco.events("calendar.matched")][-1:] != [False] and time.time() < end:
+        time.sleep(0.2)
+    reco.quit()
+    (folder, meta), = reco.saved()
+    assert meta["calendar"]["title"] == "Планёрка" and "window" not in meta["reco"], (meta, ended)
+    topic, = [e["d"] for e in reco.events("call.topic")]
+    assert (topic["when"], topic["from"], topic["why"]) == ("end", None, "none"), topic
+    state = json.loads((folder / ".reco.json").read_text("utf-8"))
+    window, last = next(n for n in state["name_log"] if n["ev"] == "call.topic"), state["name_log"][-1]
+    whys = {v["text"]: v["why"] for v in window["variants"]}
+    # окно без заголовка полосы не видно в Alt+Tab, а напоминание — обычное окно, но мелькнуло в конце
+    assert whys == {"Программа: я.сам · в сети": "main", "Встреча · abc-defg-hij": "room", "Меню окна": "service", "Скоро следующая": "brief"}, whys
+    assert {e["text"]: e["why"] for e in last["events"]} == {"Планёрка": "chosen", "Вечером": "time"}, last
+    chosen, = [e["d"] for e in reco.events("name.chosen")]
+    assert (chosen["was"], chosen["from"], chosen["why"]) == ("none", "calendar", "time"), chosen
+    text = "".join(p.read_text("utf-8") for p in (reco.home / "logs").glob("*.jsonl"))
+    assert not re.search("Планёрка|Вечером|Меню окна|Скоро|abc-defg", text), "слова попали в журнал"
+    return "меню и напоминание не стали темой, событие календаря осталось, причины записаны"
+
+
 def by_calendar():
-    exe, now, name = app("agenda"), time.time(), os.environ["RECO_CALENDAR_PIPE"] + "-agenda"
-    # созвон проверки короче минуты, и заранее зашли бы в обе: первую выдают участники и ссылка
-    events = [event("Планёрка", now - 2, 11 / 60), event("Ретро", now + 12, 30, people=[], link=None)]
+    exe, events, name = app("agenda"), [], os.environ["RECO_CALENDAR_PIPE"] + "-agenda"
     fake = Calendar(lambda q: {"events": events, "missing": []}, name)
     reco = Reco("agenda", [exe], start=False, tail_seconds=8)
     reco.env = {"RECO_CALENDAR_PIPE": name}
     reco.start()
+    # созвон проверки короче минуты, и заранее зашли бы в обе: первую выдают участники и ссылка.
+    # Время считается от созвона: на занятом компьютере Reco запускается несколько секунд
+    now = time.time()
+    events += [event("Планёрка", now - 2, 11 / 60), event("Ретро", now + 12, 30, people=[], link=None)]
     call(exe, 34, "--mic-off", 8, 10).wait()
     reco.wait("call.ended", count=2)
     reco.quit()
@@ -662,7 +698,7 @@ def idle():
 
 def journal():
     since = datetime.now().astimezone() - timedelta(minutes=10)
-    expected = {"pause": None, "stop": "не сохранена по просьбе", "quiet": None, "manual": None, "off": None, "countdown": None, "again": None, "hurry": None, "float": None,
+    expected = {"pause": None, "stop": "не сохранена по просьбе", "quiet": None, "manual": None, "off": None, "countdown": None, "again": None, "hurry": None, "popups": None, "float": "название поправил человек",
                 "next": "разделены по окну", "unwanted": "не сохранена по просьбе", "agenda": "разделены по календарю", "brink": "не сохранена по просьбе", "title": "разделены по окну",
                 "fail": "запись прервалась ошибкой", "choose": "мало места на диске"}
     for name, text in expected.items():
@@ -671,10 +707,10 @@ def journal():
         lines = [f"{kind} {what}" for kind, _, what, _ in found if not what.startswith("Windows промолчала")]
         ok = runs and len(lines) <= (3 if text else 0) and any((text or "") in line for line in lines or [""])
         assert ok, f"{name}: ждали {text or 'тишины'}, есть {lines}"
-    return "оба нарочных сбоя, удаления и деления названы, в остальных работах замечаний нет"
+    return "оба нарочных сбоя, удаления, деления и правка названия названы, в остальных работах замечаний нет"
 
 
 if __name__ == "__main__":
     run({"пауза": paused, "отсчёт": countdown, "стоп при отсчёте": stop_countdown, "стоп посреди созвона": stopped, "не записывать до": quiet, "запись вручную": manual,
-         "следующая сразу": next_call, "не сохранять вторую": unwanted, "не сохранять на стыке": brink, "название из окна": titled, "стык по календарю": by_calendar, "сбой записи": failed, "виджет": floating, "выбор программ": chosen, "выключение Windows": shutdown},
+         "следующая сразу": next_call, "не сохранять вторую": unwanted, "не сохранять на стыке": brink, "название из окна": titled, "всплывающее окно": popups, "стык по календарю": by_calendar, "сбой записи": failed, "виджет": floating, "выбор программ": chosen, "выключение Windows": shutdown},
         {"простой": idle, "кнопки виджета": buttons, "разбор журнала": journal}, common=True)

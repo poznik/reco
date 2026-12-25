@@ -52,6 +52,33 @@ class Rules(unittest.TestCase):
     def test_исправная_работа_без_замечаний(self):
         self.assertEqual(self.found(*self.call((20, "call.levels", level(-21.0)), (30, "call.levels", level(-22.0, cpu=100)))), [])
 
+    def test_название_поправил_человек(self):
+        chosen = lambda s, was, now, why: (s, "name.chosen", {"folder": "a", "was": was, "from": now, "why": why, "chars": 9})
+        named = lambda s, how, **more: (s, "meeting.named", {"folder": "a", "how": how, "was": "window", "from": "own", "error": None, **more})
+        self.assertEqual(self.found(chosen(1, "none", "calendar", "time")), [])
+        self.assertEqual(self.found(named(1, "own")), [], "Reco названия не давал")
+        found = self.found(chosen(1, "none", "calendar", "time"), chosen(2, "calendar", "window", "window"), named(3, "second"), named(4, "own"))
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("СТРАННО a: название поправил человек. Reco выбрал: тема окна", found[0])
+        self.assertIn("событие календаря отменено", found[1])
+        self.assertEqual(self.found(chosen(1, "none", "calendar", "time"), named(2, "back"), named(3, "own", error="нет")), [])
+
+    def test_варианты_названия_со_словами(self):
+        window = {"ev": "call.topic", "t": "2026-12-25T16:00:14.000+04:00", "when": "end", "why": "none", "more": 1,
+                  "variants": [{"window": 2, "shown_s": 1, "from_s": 5, "to_s": 6, "why": "service", "text": "Меню окна"}]}
+        event = {"shift_min": 0, "people": 3, "link": True, "score": 1.8, "alike": None}
+        day = {"ev": "calendar.matched", "t": "2026-12-25T16:00:15.000+04:00", "live": False, "why": "time", "more": 0,
+               "events": [{**event, "why": "chosen", "text": "Планёрка"}, {**event, "why": "time", "text": "Вечером"}, {**event, "why": "calendar", "text": None}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            place = pathlib.Path(tmp) / "meetings" / "a"
+            place.mkdir(parents=True)
+            self.assertEqual(analyze.names(tmp, "a"), [])
+            (place / ".reco.json").write_text(json.dumps({"name_log": [window, day]}), "utf-8")
+            text = "\n".join(analyze.names(tmp, "a"))
+        for part in "всплывающее окно: «Меню окна»", "ещё 1", "ВЫБРАН: «Планёрка» (начало +0 мин, людей 3, ссылка, оценка 1.8)", "невыбранного календаря":
+            self.assertIn(part, text)
+        self.assertNotIn("Вечером", text)
+
     def test_созвон_не_записан(self):
         self.one(self.found((10, "mic.users", USERS)), "созвон не записан")
 

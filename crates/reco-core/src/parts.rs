@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::RATE;
 use crate::calendar::{self, Event, unix_ms};
-use crate::library::{self, WINDOW, page, read_json, sections, text, write, write_json};
+use crate::library::{self, NAME_LOG, WINDOW, page, read_json, sections, text, write, write_json};
 use crate::opus_file;
 use crate::stages::{self, FILE, MARK, TRACKS, Task};
 use crate::talk::{self, Names, Segment};
@@ -329,6 +329,9 @@ fn mark(to: &Path, old: &Value, summary: bool, checked: bool) -> io::Result<()> 
     stages::update(to, |all| {
         if old["imported"].is_string() {
             all.insert("imported".into(), old["imported"].clone());
+        }
+        if old[NAME_LOG].is_array() {
+            all.insert(NAME_LOG.into(), old[NAME_LOG].clone());
         }
         for key in ["calendar_checked", "picked"] {
             if checked && old[key] == true {

@@ -105,7 +105,7 @@ fn obey(core: &Core, what: &str, q: &Value) -> Answer {
         "settings" => Ok(view(core)),
         "set" => set(core, q),
         "folder" => move_to(core, Path::new(need("to")?), q["move"].as_bool().unwrap_or(false)),
-        "title" => edit(core, q, |f| library::set_title(f, string("title"))),
+        "title" => named(core, q, "own", |f| library::set_title(f, string("title"))),
         "events" => events(core, q),
         "choose" => {
             let event = Some(&q["event"]).filter(|e| e.is_object());
@@ -131,7 +131,7 @@ fn obey(core: &Core, what: &str, q: &Value) -> Answer {
         "forget_voice" => core.queue.forget_voice(need("name")?),
         "remember_voice" => core.queue.remember(&q["prints"]).map(|()| Value::Bool(true)),
         "summary" => edit(core, q, |f| library::set_summary(f, &q["sections"])),
-        "swap" => edit(core, q, library::swap_event),
+        "swap" => named(core, q, "second", library::swap_event),
         "keep" => edit(core, q, library::drop_other),
         "restore" => {
             let folder = folder(core, q)?;
@@ -337,8 +337,13 @@ fn events(core: &Core, q: &Value) -> Answer {
 
 /// Человек назвал встречу. Само имя в журнал не попадает.
 fn named(core: &Core, q: &Value, how: &str, change: impl FnOnce(&Path) -> std::io::Result<Value>) -> Answer {
+    let from = || folder(core, q).map(|f| library::name_from(&f).0).ok();
+    let was = from();
     let answer = edit(core, q, change);
-    journal::info("meeting.named", json!({ "folder": q["id"], "how": how, "error": answer.as_ref().err() }));
+    journal::info(
+        "meeting.named",
+        json!({ "folder": q["id"], "how": how, "was": was, "from": from(), "error": answer.as_ref().err() }),
+    );
     core.poke.poke();
     answer
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::calendar::Event;
 
 /// Что стоит в заголовках вместо темы. Сравнивается целый кусок между разделителями.
-const EMPTY: [&str; 34] = [
+const EMPTY: [&str; 40] = [
     "встреча",
     "созвон",
     "звонок",
@@ -33,6 +33,13 @@ const EMPTY: [&str; 34] = [
     "чат",
     "участники",
     "настройки",
+    // окна Elseconf рядом со встречей и всплывающее окно любой программы на WinUI 3
+    "встречи сейчас",
+    "встреча началась",
+    "приглашение в конференцию",
+    "показ экрана",
+    "видеозапись",
+    "popuphost",
     "meeting",
     "call",
     "video call",
@@ -43,6 +50,10 @@ const EMPTY: [&str; 34] = [
     "meet",
     "new tab",
 ];
+/// Так программы подписывают окно звонка: дальше стоит имя собеседника.
+const CALLS: [&str; 6] = ["звонок", "видеозвонок", "входящий звонок", "исходящий звонок", "call", "video call"];
+/// С этого начинается название звонка: по одному имени не видно, что это был звонок, а не встреча.
+const CALL: &str = "Звонок: ";
 /// Состояния человека: их пишут в заголовке главного окна.
 const STATUSES: [&str; 24] = [
     "в сети",
@@ -181,21 +192,24 @@ pub fn is_browser(exe: &str) -> bool {
     BROWSERS.contains(&stem(exe).as_str())
 }
 
-/// Тема из заголовка без счётчика и часов (их уже убрали). `None` — темы в нём нет.
-pub fn of_title(title: &str, exe: &str) -> Option<String> {
+/// Тема из заголовка без счётчика и часов (их уже убрали). Ошибка — почему темы в нём нет: `program` —
+/// главное окно программы, `empty` — общие слова или статус, `link` — ссылка, `room` — имя комнаты.
+pub fn of_title(title: &str, exe: &str) -> Result<String, &'static str> {
     let own = stem(exe);
     // невидимые знаки Edge ставит между словами своего имени
     let title: String = title.chars().filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}')).collect();
     let is_program = |s: &str| s == own || PROGRAMS.contains(&s);
     let plain = |s: &str| s.trim().trim_end_matches(['…', '.', '!']).trim_end().to_lowercase();
     let mut rest = title.trim();
+    let mut call = false;
     if let Some((first, tail)) = rest.split_once(": ") {
         let first = plain(first);
         // «Программа: логин · статус» — главное окно, а не встреча
         if is_program(&first) {
-            return None;
+            return Err("program");
         }
         if EMPTY.contains(&first.as_str()) {
+            call = CALLS.contains(&first.as_str());
             rest = tail.trim();
         }
     }
@@ -210,15 +224,25 @@ pub fn of_title(title: &str, exe: &str) -> Option<String> {
         let head = cut(BETWEEN.iter().filter_map(|s| Some((rest.find(s)?, *s))).min_by_key(|x| x.0));
         let tail = cut(BETWEEN.iter().filter_map(|s| Some((rest.rfind(s)?, *s))).max_by_key(|x| x.0));
         match (head, tail) {
-            (Some((from, to)), _) if junk(&rest[..from]) => rest = rest[to..].trim(),
+            (Some((from, to)), _) if junk(&rest[..from]) => {
+                call |= CALLS.contains(&plain(&rest[..from]).as_str());
+                rest = rest[to..].trim();
+            }
             (_, Some((from, to))) if junk(&rest[to..]) => rest = rest[..from].trim(),
             _ => break,
         }
     }
-    if junk(rest) || is_link(rest) || is_room(rest) {
-        return None;
+    if junk(rest) {
+        return Err("empty");
     }
-    Some(rest.chars().take(LONGEST).collect::<String>().trim_end().to_owned())
+    if is_link(rest) {
+        return Err("link");
+    }
+    if is_room(rest) {
+        return Err("room");
+    }
+    let text: String = rest.chars().take(LONGEST).collect();
+    Ok(format!("{}{}", if call { CALL } else { "" }, text.trim_end()))
 }
 
 fn is_link(s: &str) -> bool {
@@ -281,7 +305,7 @@ fn titles(a: &str, b: &str) -> Option<f64> {
 
 /// В звонке вдвоём заголовок — имя собеседника.
 fn person(topic: &str, people: &[String]) -> Option<f64> {
-    let topic = words(topic);
+    let topic = words(topic.strip_prefix(CALL).unwrap_or(topic));
     let same = |p: &String| {
         let p = words(p.split('@').next().unwrap_or(p));
         let (short, long) = if p.len() <= topic.len() { (&p, &topic) } else { (&topic, &p) };
@@ -297,7 +321,7 @@ mod tests {
     use super::*;
 
     fn title(s: &str) -> Option<String> {
-        of_title(s, "elseconf.exe")
+        of_title(s, "elseconf.exe").ok()
     }
 
     #[test]
@@ -307,7 +331,9 @@ mod tests {
             ("Встреча · Планёрка", "Планёрка"),
             ("Планёрка | Microsoft Teams", "Планёрка"),
             ("Планёрка - Участники - Zoom", "Планёрка"),
-            ("Звонок: Анна Петрова", "Анна Петрова"),
+            ("Звонок: Анна Петрова", "Звонок: Анна Петрова"),
+            ("Видеозвонок · Анна Петрова - Elseconf", "Звонок: Анна Петрова"),
+            ("Call: Anna Petrova", "Звонок: Anna Petrova"),
             ("Проект А - Планёрка - Google Chrome", "Проект А - Планёрка"),
             ("Планёрка и ещё 3 страницы - Личный - Microsoft\u{200b} Edge", "Планёрка и ещё 3 страницы - Личный"),
             ("OKR", "OKR"),
@@ -331,6 +357,8 @@ mod tests {
             "Подключение…",
             "ElseConf - На связи",
             "Встреча",
+            "Звонок",
+            "Звонок: abc-defg-hij",
             "https://meet.example.com/abc",
             "meet.example.com/abc",
             "abc-defg-hij",
@@ -339,10 +367,16 @@ mod tests {
             "123 456 789",
             "k3JfP9xQz2",
             "Я",
+            "Встречи сейчас: 2",
+            "Встреча началась",
+            "PopupHost",
         ] {
             assert_eq!(title(s), None, "{s}");
         }
-        assert_eq!(of_title("Программа — занят", "программа.exe"), None);
+        assert_eq!(of_title("Программа — занят", "программа.exe"), Err("empty"));
+        let why = |s: &str| of_title(s, "elseconf.exe").unwrap_err();
+        assert_eq!((why("ElseConf: ivan"), why("Встреча · abc-defg-hij")), ("program", "room"));
+        assert_eq!((why("Zoom Meeting"), why("meet.example.com/abc")), ("empty", "link"));
         assert!(is_browser("Chrome.exe") && !is_browser("elseconf.exe"));
     }
 
@@ -376,6 +410,15 @@ mod tests {
         let pair = event("1:1", &["Анна Петрова"]);
         assert!(alike("Анна Петрова", &pair).is_some() && alike("Петрова Анна Сергеевна", &pair).is_some());
         assert!(alike("Анна", &pair).is_none() && alike("Борис Петров", &pair).is_none());
+        // «Звонок:» в названии поиску не мешает, как бы ни были записаны имена
+        for (topic, person) in [("Анна Петрова", "Петрова Анна Сергеевна"), ("Петрова Анна Сергеевна", "Анна Петрова")]
+        {
+            let event = event("1:1", &[person]);
+            assert_eq!(alike(&format!("Звонок: {topic}"), &event), alike(topic, &event));
+            assert!(alike(topic, &event).is_some());
+        }
+        assert!(alike("Звонок: Анна", &pair).is_none() && alike("Звонок: Анна", &event("1:1", &["Анна"])).is_some());
+        assert!(alike("Звонок: Анна Петрова", &event("Анна Петрова", &[])).is_some());
         let crowd = event("Общий сбор", &["Анна Петрова", "Борис Дальний", "Вера Лесная"]);
         assert!(alike("Анна Петрова", &pair) > alike("Анна Петрова", &crowd));
     }

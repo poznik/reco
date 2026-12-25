@@ -75,6 +75,11 @@ fn started_by_name(id: &str) -> Option<String> {
 /// Поле с темой из окна: в `reco` внутри `meta.json`, а пока идёт запись — в служебном файле.
 pub const WINDOW: &str = "window";
 
+/// Поле служебного файла: из чего и почему выбирали название. В журнале то же самое без слов.
+pub const NAME_LOG: &str = "name_log";
+/// Сколько последних выборов помнить.
+const NAME_LINES: usize = 20;
+
 struct Known {
     meta: Value,
     state: Value,
@@ -564,6 +569,62 @@ pub fn set_topic(folder: &Path, topic: &Topic) -> io::Result<bool> {
     })
 }
 
+/// Созвон закончился, и темы в его окнах нет: та, что узнали по ходу, была ошибкой. Событие, которое она
+/// отменила, возвращается. Ответ — была ли тема.
+pub fn drop_topic(folder: &Path) -> io::Result<bool> {
+    in_turn(|| {
+        let mut was = false;
+        if folder.join("meta.json").exists() || !folder.is_dir() {
+            return Ok(was);
+        }
+        stages::update(folder, |all| {
+            let Some(topic) = all.remove(WINDOW) else { return };
+            was = true;
+            let picked = all.get("picked") == Some(&true.into());
+            if !picked
+                && topic["names"] == true
+                && !all.contains_key("calendar")
+                && let Some(event) = all.remove("other_event")
+            {
+                all.insert("calendar".into(), event);
+            }
+        })?;
+        Ok(was)
+    })
+}
+
+/// Запоминает, из чего и почему выбрали название. Слова остаются в папке встречи, в журнал они не идут.
+pub fn note_name(folder: &Path, line: Value) -> io::Result<()> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    stages::update(folder, |all| {
+        let list = all.entry(NAME_LOG).or_insert_with(|| json!([]));
+        if !list.is_array() {
+            *list = json!([]);
+        }
+        let list = list.as_array_mut().expect("создан выше");
+        list.push(line);
+        list.drain(..list.len().saturating_sub(NAME_LINES));
+    })
+}
+
+/// Откуда взято нынешнее название: `own` — дал человек, `calendar`, `window` — тема окна, `none` — его нет.
+pub fn name_from(folder: &Path) -> (&'static str, Option<String>) {
+    let known = Known::read(folder);
+    let own = text(&known.meta["title"]).or_else(|| text(&known.state["title"])).is_some();
+    let from = if own {
+        "own"
+    } else if text(&known.event()["title"]).is_some() {
+        "calendar"
+    } else if known.window().is_some() {
+        "window"
+    } else {
+        "none"
+    };
+    (from, known.title())
+}
+
 /// Записывает найденную встречу календаря и вторую подходящую. Выбор человека не трогает.
 pub fn set_event(folder: &Path, event: Option<&Event>, other: Option<&Event>) -> io::Result<()> {
     in_turn(|| if is_picked(folder) { Ok(()) } else { write_event(folder, event, other) })
@@ -1021,6 +1082,40 @@ mod tests {
             (&"Своя".into(), &"Своя".into(), &"Планёрка".into())
         );
         assert_eq!(stages::state(&r.at()), json!({}));
+    }
+
+    #[test]
+    fn неверная_тема_окна_возвращает_событие() {
+        let event = |title: &str| Event { title: title.into(), ..Event::default() };
+        let topic = |names: bool| Topic { text: "Чужое окно".into(), names };
+        let r = Room::new("dropped");
+        fs::remove_file(r.at().join("meta.json")).unwrap();
+        r.put(MARK, "");
+        assert_eq!(name_from(&r.at()), ("none", None));
+        assert!(!drop_topic(&r.at()).unwrap(), "темы и не было");
+        // календарь выбрал верно, а окно посреди записи назвало чужое
+        set_event(&r.at(), Some(&event("Планёрка")), Some(&event("Обзор"))).unwrap();
+        set_topic(&r.at(), &topic(true)).unwrap();
+        assert_eq!(name_from(&r.at()), ("window", Some("Чужое окно".into())));
+        assert!(drop_topic(&r.at()).unwrap());
+        assert_eq!(name_from(&r.at()), ("calendar", Some("Планёрка".into())));
+        assert!(stages::state(&r.at())["other_event"].is_null());
+        // вкладка браузера событие не отменяла: второе остаётся вторым
+        set_event(&r.at(), None, Some(&event("Обзор"))).unwrap();
+        set_topic(&r.at(), &topic(false)).unwrap();
+        drop_topic(&r.at()).unwrap();
+        assert_eq!((name_from(&r.at()).0, &naming(&r.at())["other_event"]["title"]), ("none", &"Обзор".into()));
+
+        // память о выборе короткая и переживает конец записи
+        for n in 0..NAME_LINES + 3 {
+            note_name(&r.at(), json!({ "n": n })).unwrap();
+        }
+        take_draft(&r.at(), &mut json!({})).unwrap();
+        let state = stages::state(&r.at());
+        let list = state[NAME_LOG].as_array().unwrap();
+        assert_eq!((list.len(), &list[0]["n"]), (NAME_LINES, &json!(3)));
+        note_name(&r.0.join("нет такой"), json!({})).unwrap();
+        assert!(!r.0.join("нет такой").exists());
     }
 
     #[test]

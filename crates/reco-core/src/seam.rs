@@ -34,6 +34,14 @@ const LEAD_MS: u64 = 1_500;
 pub struct Window {
     pub id: u64,
     pub title: String,
+    /// Подсказка, меню, панелька: название встречи из такого окна не берётся.
+    pub service: bool,
+}
+
+impl Window {
+    pub fn new(id: u64, title: impl Into<String>) -> Self {
+        Self { id, title: title.into(), service: false }
+    }
 }
 
 /// Что известно о программе по прошлым созвонам.
@@ -74,11 +82,52 @@ pub enum Decision {
     },
 }
 
-/// Заголовок и когда он был виден.
+/// Заголовок окна и что с ним решили, когда выбирали тему. Время — от начала встречи.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub title: String,
+    /// Номер окна и номер заголовка, как в [`Seams::numbers`].
+    pub window: usize,
+    pub number: usize,
+    pub first_ms: u64,
+    pub last_ms: u64,
+    /// Сколько он был на экране.
+    pub shown_ms: u64,
+    /// `chosen` или причина отказа: `after` — появился, когда микрофон уже отпустили, `start` — виден только
+    /// в первые секунды, `main` — главное окно программы, `usual` — бывает на каждом созвоне, `service` —
+    /// всплывающее окно, `brief` — окно висело меньше половины встречи, `shorter` — другое висело дольше,
+    /// `unclear` — не понять, какое окно главное. Остальные — из [`crate::topic::of_title`].
+    pub why: &'static str,
+}
+
+/// Выбор темы по окнам созвона.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub topic: Option<String>,
+    /// `only` — годился один заголовок, `longest` — висел дольше других, `none` — ни один не годится,
+    /// `unclear` — не понять, какое окно главное. Пусто — выбирать ещё рано.
+    pub why: &'static str,
+    pub list: Vec<Variant>,
+}
+
+/// Достаёт тему из заголовка или говорит, почему её там нет.
+pub type Read<'a> = &'a dyn Fn(&str) -> Result<String, &'static str>;
+
+/// Окна законченной встречи: по ним выбирают её тему, когда запись уже разделилась.
 #[derive(Debug)]
+struct Past {
+    seen: Vec<Seen>,
+    habits: Habits,
+    left: Option<Vec<Window>>,
+    span: (u64, u64),
+}
+
+/// Заголовок и когда он был виден.
+#[derive(Clone, Debug)]
 struct Seen {
     title: String,
     window: u64,
+    service: bool,
     first: u64,
     last: u64,
     ms: u64,
@@ -114,8 +163,10 @@ pub struct Seams {
     /// Сколько раз программа звучала и когда последний.
     voiced: u32,
     sound: Option<u64>,
-    /// Заголовок прошлой встречи, когда запись разделилась.
-    past: Option<String>,
+    /// Окна прошлой встречи, когда запись разделилась.
+    past: Option<Past>,
+    /// Заголовок окна — открытая вкладка, и меняется он часто.
+    tabs: bool,
 }
 
 impl Open {
@@ -146,9 +197,95 @@ fn same(a: &str, b: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || short.chars().count() >= 4 && !rest.starts_with(char::is_alphanumeric))
 }
 
-/// Дольше всех на экране, из равных — то, что появилось раньше.
-fn best(list: Vec<(&Seen, String)>) -> Option<String> {
-    list.into_iter().max_by_key(|(s, _)| (s.ms, std::cmp::Reverse(s.first))).map(|(_, t)| t)
+/// Номера окон для журнала: по порядку появления, с единицы.
+fn numbered(seen: &[Seen]) -> impl Fn(u64) -> usize {
+    let mut ids: Vec<u64> = seen.iter().map(|s| s.window).collect();
+    ids.dedup();
+    move |id| ids.iter().position(|&i| i == id).map_or(0, |n| n + 1)
+}
+
+/// Тема встречи, которая шла в `span`: заголовок окна, которое было видно дольше всех. Когда не понять, какое
+/// из окон главное, ответа нет: чужое название хуже, чем никакого.
+/// `left` — окна, которые остались после созвона, `tabs` — это браузер.
+fn choose(
+    seen: &[Seen],
+    h: &Habits,
+    left: Option<&[Window]>,
+    (began, end): (u64, u64),
+    tabs: bool,
+    read: Read,
+) -> Choice {
+    let left_ids = |id: u64| left.is_some_and(|l| l.iter().any(|w| w.id == id));
+    let idle =
+        |s: &Seen| h.idle.contains(&s.title) || left.is_some_and(|l| l.iter().any(|w| clean(&w.title) == s.title));
+    // программу могли перезапустить: окно новое, а заголовок прежний
+    let main = |s: &Seen| h.background.contains(&s.window) || left_ids(s.window) || idle(s);
+    // то, что мелькнуло в начале, не считается, если созвон был длиннее
+    let late = end >= began + WARM_UP_MS;
+    // у программы одно окно на всё: тема в нём сменяет обычный заголовок
+    let single = seen.iter().filter(|s| s.first < end && !s.service).all(main);
+    let alien = |s: &Seen| if single { idle(s) } else { main(s) };
+    let judge = |s: &Seen| {
+        if s.first >= end && s.first > began {
+            Err("after")
+        } else if h.calls >= 2 && h.usual.contains(&s.title) {
+            Err("usual")
+        } else if late && s.last < began + WARM_UP_MS {
+            Err("start")
+        } else if alien(s) {
+            Err("main")
+        } else if s.service {
+            Err("service")
+        } else {
+            read(&s.title)
+        }
+    };
+    let mut judged: Vec<(&Seen, Result<String, &'static str>)> = seen.iter().map(|s| (s, judge(s))).collect();
+    // окно встречи открыто почти всю встречу, а подсказки и вопросы программы мелькают. Заголовок
+    // в нём бывает с меняющимся счётчиком, поэтому считается время окна, а не заголовка
+    if !tabs {
+        let shown =
+            |id: u64| judged.iter().filter(|(s, t)| t.is_ok() && s.window == id).map(|(s, _)| s.ms).sum::<u64>();
+        let brief: Vec<bool> =
+            judged.iter().map(|(s, _)| (shown(s.window) + CALM_MS) * 2 < end.saturating_sub(began)).collect();
+        for ((_, text), brief) in judged.iter_mut().zip(brief) {
+            if text.is_ok() && brief {
+                *text = Err("brief");
+            }
+        }
+    }
+    let fit = || judged.iter().enumerate().filter(|(_, (_, t))| t.is_ok());
+    let count = fit().count();
+    let known = left.is_some() || !h.background.is_empty();
+    // имя комнаты стоит в окне самой встречи: рядом с ним заголовок другого окна — не тема
+    let mut own = judged.iter().filter(|(_, t)| t.is_ok() || *t == Err("room")).map(|(s, _)| s.window);
+    let first = own.next();
+    let clear = known || own.all(|w| Some(w) == first);
+    // дольше всех на экране, из равных — то, что появилось раньше
+    let best = fit().filter(|_| clear).max_by_key(|(_, (s, _))| (s.ms, std::cmp::Reverse(s.first))).map(|(n, _)| n);
+    let why = match count {
+        0 => "none",
+        _ if !clear => "unclear",
+        1 => "only",
+        _ => "longest",
+    };
+    let topic = best.and_then(|n| judged[n].1.clone().ok());
+    let number = numbered(seen);
+    let list = judged.iter().enumerate().map(|(n, (s, text))| Variant {
+        title: s.title.clone(),
+        window: number(s.window),
+        number: n + 1,
+        first_ms: s.first.saturating_sub(began),
+        last_ms: s.last.saturating_sub(began),
+        shown_ms: s.ms,
+        why: match text {
+            Err(why) => why,
+            Ok(_) if best == Some(n) => "chosen",
+            Ok(_) if clear => "shorter",
+            Ok(_) => "unclear",
+        },
+    });
+    Choice { topic, why, list: list.collect() }
 }
 
 /// Окно `w` из нынешних — это прежнее окно `k`, может быть, с дописанным заголовком.
@@ -172,7 +309,14 @@ impl Seams {
             voiced: 0,
             sound: None,
             past: None,
+            tabs: false,
         }
+    }
+
+    /// Окна браузера: заголовок зависит от открытой вкладки.
+    pub fn tabs(mut self, on: bool) -> Self {
+        self.tabs = on;
+        self
     }
 
     /// Звук программы не слушаем: считаем, что голоса были.
@@ -186,7 +330,7 @@ impl Seams {
         let span = now.saturating_sub(self.began);
         let long = |s: &&Seen| s.ms >= LONG_MS || (s.ms + 2_000) * 10 >= span * 7;
         let known = self.seen.iter().filter(|s| s.last + 2 * CALM_MS >= now).filter(long);
-        known.map(|s| Window { id: s.window, title: s.title.clone() }).collect()
+        known.map(|s| Window { id: s.window, title: s.title.clone(), service: s.service }).collect()
     }
 
     /// Пора ли снова смотреть на окна.
@@ -205,10 +349,11 @@ impl Seams {
             match self.seen.iter_mut().find(|s| s.title == w.title) {
                 Some(s) => {
                     s.ms += if self.now.iter().any(|old| old.title == w.title) { passed } else { 0 };
-                    (s.last, s.window) = (now, w.id);
+                    (s.last, s.window, s.service) = (now, w.id, w.service);
                 }
                 None => {
-                    self.seen.push(Seen { title: w.title.clone(), window: w.id, first: now, last: now, ms: 0 });
+                    let (title, window, service) = (w.title.clone(), w.id, w.service);
+                    self.seen.push(Seen { title, window, service, first: now, last: now, ms: 0 });
                 }
             }
         }
@@ -239,11 +384,9 @@ impl Seams {
 
     /// Окна для журнала без текста: номер окна, номер заголовка, сколько в нём знаков.
     pub fn numbers(&self) -> Vec<[usize; 3]> {
-        let mut ids: Vec<u64> = self.seen.iter().map(|s| s.window).collect();
-        ids.dedup();
         let place = |w: &Window| self.seen.iter().position(|s| s.title == w.title).map_or(0, |n| n + 1);
-        let window = |w: &Window| ids.iter().position(|&id| id == w.id).map_or(0, |n| n + 1);
-        self.now.iter().map(|w| [window(w), place(w), w.title.chars().count()]).collect()
+        let number = numbered(&self.seen);
+        self.now.iter().map(|w| [number(w.id), place(w), w.title.chars().count()]).collect()
     }
 
     /// Программа заняла или отпустила микрофон.
@@ -398,7 +541,8 @@ impl Seams {
         let changed = changed.clamp(released, back.unwrap_or(u64::MAX));
         // окна прошлой встречи закрылись, остались главные. Иначе сами окна ничего не сказали
         let left = (by == "title").then(|| self.now.clone());
-        self.past = self.longest(&|t| Some(t.to_owned()), left.as_deref(), open.gaps[0].0);
+        let span = (self.began, open.gaps[0].0);
+        self.past = Some(Past { seen: self.seen.clone(), habits: self.habits.clone(), left, span });
         let end = open.sounds.iter().rev().find(|&&t| t <= changed).map_or(released, |&t| t.max(released));
         let sounded = open.sounds.iter().find(|&&t| t > changed).map(|t| t - LEAD_MS.min(*t));
         let start = sounded.into_iter().chain(back).min().unwrap_or(changed).max(end);
@@ -444,47 +588,22 @@ impl Seams {
         habits
     }
 
-    /// Тема этого созвона. `read` достаёт её из заголовка, `left` — окна, которые остались после созвона.
+    /// Тема этого созвона. `left` — окна, которые остались после созвона.
     /// Пока он идёт, первые секунды ждём: сначала в заголовке бывает имя комнаты.
-    pub fn topic(&self, read: &dyn Fn(&str) -> Option<String>, left: Option<&[Window]>) -> Option<String> {
-        if left.is_none() && self.looked.is_none_or(|t| t < self.began + WARM_UP_MS) {
-            return None;
+    pub fn topic(&self, read: Read, left: Option<&[Window]>) -> Choice {
+        let looked = self.looked.unwrap_or(self.began);
+        if left.is_none() && looked < self.began + WARM_UP_MS {
+            return Choice::default();
         }
-        self.longest(read, left, u64::MAX)
+        // после отпущенного микрофона открываются уже окна следующей встречи и вопросы программы
+        let end = self.open.as_ref().map_or(looked + 1, |o| o.gaps[0].0.min(looked + 1));
+        choose(&self.seen, &self.habits, left, (self.began, end), self.tabs, read)
     }
 
     /// Тема прошлой встречи после стыка. Отдаётся один раз.
-    pub fn past_topic(&mut self, read: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-        self.past.take().and_then(|t| read(&t))
-    }
-
-    /// Окно встречи, которое было видно до `until` дольше всех. Когда не понять, какое из окон главное,
-    /// ответа нет: чужое название хуже, чем никакого.
-    fn longest(&self, read: &dyn Fn(&str) -> Option<String>, left: Option<&[Window]>, until: u64) -> Option<String> {
-        let h = &self.habits;
-        let left_ids = |id: u64| left.is_some_and(|l| l.iter().any(|w| w.id == id));
-        let idle =
-            |s: &Seen| h.idle.contains(&s.title) || left.is_some_and(|l| l.iter().any(|w| clean(&w.title) == s.title));
-        // программу могли перезапустить: окно новое, а заголовок прежний
-        let main = |s: &Seen| h.background.contains(&s.window) || left_ids(s.window) || idle(s);
-        let usual = |s: &Seen| h.calls >= 2 && h.usual.contains(&s.title);
-        // то, что мелькнуло в начале, не считается, если созвон был длиннее
-        let late = self.looked.is_some_and(|t| t.min(until) >= self.began + WARM_UP_MS);
-        let seen = || {
-            let real = self.seen.iter().filter(|s| s.first < until && !usual(s));
-            real.filter(|s| !late || s.last >= self.began + WARM_UP_MS)
-        };
-        let own: Vec<(&Seen, String)> =
-            seen().filter(|s| !main(s)).filter_map(|s| Some((s, read(&s.title)?))).collect();
-        let known = left.is_some() || !h.background.is_empty();
-        let one = own.iter().all(|(s, _)| s.window == own[0].0.window);
-        if !own.is_empty() {
-            return if known || one { best(own) } else { None };
-        }
-        // у программы одно окно на всё: тема в нём сменяет обычный заголовок
-        let single = self.seen.iter().filter(|s| s.first < until).all(main);
-        let titles = seen().filter(|s| single && !idle(s));
-        best(titles.filter_map(|s| Some((s, read(&s.title)?))).collect())
+    pub fn past_topic(&mut self, read: Read) -> Choice {
+        let Some(p) = self.past.take() else { return Choice::default() };
+        choose(&p.seen, &p.habits, p.left.as_deref(), p.span, self.tabs, read)
     }
 }
 
@@ -502,7 +621,7 @@ mod tests {
     }
 
     fn windows(list: &[(u64, &str)]) -> Vec<Window> {
-        list.iter().map(|&(id, title)| Window { id, title: title.into() }).collect()
+        list.iter().map(|&(id, title)| Window::new(id, title)).collect()
     }
 
     impl Play {
@@ -546,7 +665,7 @@ mod tests {
 
     fn topic_of(p: &Play, left: Option<&[(u64, &str)]>) -> Option<String> {
         let left = left.map(windows);
-        p.seams.topic(&|t| crate::topic::of_title(t, "программа.exe"), left.as_deref())
+        p.seams.topic(&|t| crate::topic::of_title(t, "программа.exe"), left.as_deref()).topic
     }
 
     #[test]
@@ -587,6 +706,70 @@ mod tests {
         assert_eq!(topic_of(&p, Some(&[(1, "Иван Петров")])), None);
     }
 
+    /// Что решили с каждым заголовком.
+    fn whys(c: &Choice) -> Vec<(&str, &str)> {
+        c.list.iter().map(|v| (v.title.as_str(), v.why)).collect()
+    }
+
+    #[test]
+    fn всплывающее_окно_не_тема() {
+        let read = |t: &str| crate::topic::of_title(t, "программа.exe");
+        let room = (2, "Встреча · abc-defg-hij");
+        let popup = |title: &str| Window { service: true, ..Window::new(9, title) };
+        for habits in [Habits::default(), knows()] {
+            // в окне встречи только имя комнаты, а в конце открылись меню и напоминание
+            let mut p = Play::new(habits);
+            p.to(700, true, true, &[MAIN, room]);
+            let list = |extra: Window| vec![Window::new(MAIN.0, MAIN.1), Window::new(room.0, room.1), extra];
+            p.seams.look(700_000, list(popup("Меню окна")));
+            p.seams.look(705_000, list(Window::new(8, "Скоро следующая")));
+            assert_eq!(p.seams.topic(&read, None).topic, None);
+            let left = windows(&[MAIN]);
+            let end = p.seams.topic(&read, Some(&left));
+            assert_eq!((end.topic.as_deref(), end.why), (None, "none"));
+            let want = [(MAIN.1, "main"), (room.1, "room"), ("Меню окна", "service"), ("Скоро следующая", "brief")];
+            assert_eq!(whys(&end), want);
+        }
+        // микрофон отпущен, и открылось окно с чужими словами
+        let mut p = Play::new(knows());
+        p.to(30, true, true, &[MAIN, room]);
+        p.to(33, false, false, &[MAIN, (8, "Скоро следующая")]);
+        let c = p.seams.topic(&read, None);
+        assert_eq!((c.topic.as_deref(), whys(&c)[2]), (None, ("Скоро следующая", "after")));
+    }
+
+    #[test]
+    fn причина_выбора_темы() {
+        let read = |t: &str| crate::topic::of_title(t, "программа.exe");
+        let mut p = Play::new(knows());
+        assert_eq!(p.seams.topic(&read, None).why, "", "выбирать рано");
+        p.to(4, true, true, &[MAIN, (2, "Вход в комнату")]);
+        p.to(100, true, true, &[MAIN, A, (5, "Доска")]);
+        p.to(160, true, true, &[MAIN, A]);
+        let c = p.seams.topic(&read, None);
+        assert_eq!((c.topic.as_deref(), c.why), (Some("Планёрка"), "longest"));
+        let want = [(MAIN.1, "main"), ("Вход в комнату", "start"), (A.1, "chosen"), ("Доска", "shorter")];
+        assert_eq!(whys(&c), want);
+        assert_eq!((c.list[2].window, c.list[2].first_ms / 1000, c.list[2].last_ms / 1000), (2, 4, 159));
+
+        // счётчик в заголовке меняется, а окно одно и то же
+        let mut p = Play::new(knows());
+        for n in 0..8 {
+            let title = format!("Планёрка, нас {}", n / 2);
+            p.to(20 * (n + 1), true, true, &[MAIN, (2, &title)]);
+        }
+        assert!(p.seams.topic(&read, None).topic.is_some());
+
+        // вкладки браузера: каждая видна недолго, и это не повод от них отказаться
+        for (tabs, topic) in [(false, None), (true, Some("Планёрка"))] {
+            let mut p = Play::new(Habits::default());
+            p.seams = std::mem::replace(&mut p.seams, Seams::new(0, Habits::default())).tabs(tabs);
+            p.to(100, true, true, &[(1, "abc-defg-hij")]);
+            p.to(140, true, true, &[(1, "Планёрка")]);
+            assert_eq!(p.seams.topic(&read, None).topic.as_deref(), topic);
+        }
+    }
+
     #[test]
     fn не_сохранять_сразу_после_перехода() {
         let mut p = Play::new(knows());
@@ -623,8 +806,8 @@ mod tests {
             p.to(604, false, false, &[MAIN]);
             let d = p.to(640, true, true, &[MAIN, B]);
             assert!(matches!(d, Some(Decision::Next { .. })), "{d:?}");
-            assert_eq!(p.seams.past_topic(&read).as_deref(), Some("Планёрка"));
-            assert_eq!(p.seams.past_topic(&read), None);
+            assert_eq!(p.seams.past_topic(&read).topic.as_deref(), Some("Планёрка"));
+            assert_eq!(p.seams.past_topic(&read).topic, None);
             p.to(700, true, true, &[MAIN, B]);
             // главное окно пережило стык, поэтому тему второй встречи видно, пока она идёт
             assert_eq!(topic_of(&p, None).as_deref(), Some("Ретро"));
@@ -636,7 +819,7 @@ mod tests {
         p.to(9, true, true, &[MAIN, A]);
         p.to(14, false, true, &[MAIN]);
         assert!(matches!(p.to(40, true, true, &[MAIN, B]), Some(Decision::Next { .. })));
-        assert_eq!(p.seams.past_topic(&read).as_deref(), Some("Планёрка"));
+        assert_eq!(p.seams.past_topic(&read).topic.as_deref(), Some("Планёрка"));
     }
 
     #[test]

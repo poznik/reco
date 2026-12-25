@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use reco_core::detect::{Action, CallWatch, Closing, Rules};
 use reco_core::journal::{self, json};
-use reco_core::seam::{Cut, Decision, Habits, Seams, Window};
+use reco_core::seam::{Choice, Cut, Decision, Habits, Seams, Window};
 use reco_core::settings::{Calendar, Sound};
 use reco_core::silence::AUDIBLE_PEAK;
 use reco_core::topic::Topic;
@@ -23,7 +23,7 @@ use reco_win::titles::Titles;
 
 use crate::recorder::{Ended, Live, Options, Recording, Target};
 use crate::store::{self, name_of};
-use crate::{BUILD, Res, say, wincal};
+use crate::{BUILD, Res, naming, say, wincal};
 
 /// Раз в столько в журнал идёт отметка «жив»: по ней видно и расход, и внезапную смерть.
 const PULSE_MS: u32 = 600_000;
@@ -316,6 +316,9 @@ struct Skipped {
     last_sound: Option<u64>,
 }
 
+/// Тема из окон и как её выбирали.
+type Named = (Option<Topic>, Choice);
+
 /// Следит за окнами программы, пока идёт её созвон: по ним видно, что началась следующая встреча.
 struct Watch {
     app: App,
@@ -324,15 +327,19 @@ struct Watch {
     held: bool,
     lines: u32,
     asked: Option<Receiver<Option<bool>>>,
+    /// На окна посмотрели, а тему по ним ещё не выбирали.
+    fresh: bool,
 }
 
 impl Watch {
     fn new(app: &App, seams: Seams, held: bool) -> Self {
-        Self { app: app.clone(), titles: Titles::new(app.root), seams, held, lines: 0, asked: None }
+        let seams = seams.tabs(topic::is_browser(&app.exe));
+        Self { app: app.clone(), titles: Titles::new(app.root), seams, held, lines: 0, asked: None, fresh: false }
     }
 
     fn windows(&mut self) -> Vec<Window> {
-        self.titles.read().into_iter().map(|(id, title)| Window { id, title }).collect()
+        let shown = self.titles.read().into_iter();
+        shown.map(|w| Window { id: w.id, title: w.title, service: w.service }).collect()
     }
 
     fn holds(&mut self, ms: u64, held: bool) {
@@ -346,6 +353,7 @@ impl Watch {
     fn step(&mut self, ms: u64, held: bool, sound: Option<u64>, calendar: &Calendar) -> Option<Decision> {
         self.holds(ms, held);
         if self.seams.is_due(ms) {
+            self.fresh = true;
             let windows = self.windows();
             if self.seams.look(ms, windows) && self.lines < WINDOW_LINES {
                 self.lines += 1;
@@ -387,27 +395,28 @@ impl Watch {
         }
     }
 
-    /// Тема созвона, если она уже видна в окне.
-    fn topic(&self) -> Option<Topic> {
-        self.read(self.seams.topic(&|t| topic::of_title(t, &self.app.exe), None))
+    /// Тема созвона, если она уже видна в окне. `None` — окна те же, что в прошлый раз.
+    fn topic(&mut self) -> Option<Named> {
+        let fresh = std::mem::take(&mut self.fresh);
+        fresh.then(|| self.read(self.seams.topic(&|t| topic::of_title(t, &self.app.exe), None)))
     }
 
     /// Тема встречи, которая кончилась на стыке.
-    fn past_topic(&mut self) -> Option<Topic> {
+    fn past_topic(&mut self) -> Named {
         let exe = self.app.exe.clone();
         let past = self.seams.past_topic(&|t| topic::of_title(t, &exe));
         self.read(past)
     }
 
-    fn read(&self, text: Option<String>) -> Option<Topic> {
-        Some(Topic { text: text?, names: !topic::is_browser(&self.app.exe) })
+    fn read(&self, choice: Choice) -> Named {
+        let names = !topic::is_browser(&self.app.exe);
+        (choice.topic.clone().map(|text| Topic { text, names }), choice)
     }
 
     /// `over` — созвон закончился сам, и окно встречи уже закрыто.
-    fn finish(mut self, over: bool) -> (String, Habits, Option<Topic>) {
+    fn finish(mut self, over: bool) -> (String, Habits, Named) {
         let left = over.then(|| self.windows());
-        let text = self.seams.topic(&|t| topic::of_title(t, &self.app.exe), left.as_deref());
-        let topic = self.read(text);
+        let topic = self.read(self.seams.topic(&|t| topic::of_title(t, &self.app.exe), left.as_deref()));
         (self.app.exe, self.seams.finish(left), topic)
     }
 }
@@ -430,15 +439,14 @@ fn ask_calendar(app: &App, only: Option<Vec<String>>, ms: u64, from: u64, at: u6
 }
 
 /// Окончательная тема: на первом созвоне программы только в его конце видно, какое окно у неё главное.
-/// Из служебного файла её заберёт `meta.json`.
-fn keep_topic(folder: &Path, app: &str, topic: Option<Topic>) {
-    let kind = topic.as_ref().map(|t| if t.names { "window" } else { "browser" });
-    let chars = topic.as_ref().map(|t| t.text.chars().count());
-    // слов из заголовка в журнале нет
-    journal::info("call.topic", json!({ "app": app, "folder": name_of(folder), "from": kind, "chars": chars }));
-    if let Some(topic) = topic
-        && let Err(e) = library::set_topic(folder, &topic)
-    {
+/// Из служебного файла её заберёт `meta.json`. Темы нет — значит, и та, что узнали по ходу, была ошибкой.
+fn keep_topic(folder: &Path, app: &str, when: &str, (topic, choice): Named) {
+    naming::by_window(folder, app, when, &choice, topic.as_ref());
+    let kept = naming::change(folder, if topic.is_some() { "window" } else { "dropped" }, || match &topic {
+        Some(topic) => library::set_topic(folder, topic),
+        None => library::drop_topic(folder),
+    });
+    if let Err(e) = kept {
         journal::error("call.topic_failed", json!({ "folder": name_of(folder), "text": e.to_string() }));
     }
 }
@@ -908,9 +916,10 @@ impl Autopilot<'_> {
             let sound = call.recording.last_sound(zero);
             let step = call.watch.as_mut().and_then(|w| w.step(ms, !held.is_empty(), sound, &self.config.calendar));
             if step.is_none()
-                && let Some(topic) = call.watch.as_ref().and_then(Watch::topic)
+                && let Some((Some(topic), choice)) = call.watch.as_mut().and_then(Watch::topic)
                 && call.topic.as_ref() != Some(&topic)
             {
+                naming::by_window(call.recording.folder(), &app.exe, "live", &choice, Some(&topic));
                 call.topic = Some(topic.clone());
                 let began = unix_ms() - call.started.elapsed().as_millis() as u64;
                 self.control.learned(call.recording.folder().to_owned(), &app.exe, (topic, began));
@@ -1003,7 +1012,8 @@ impl Autopilot<'_> {
         );
         let between = (time(cut.end), time(cut.start));
         call.topic = None;
-        keep_topic(call.recording.folder(), &name, call.watch.as_mut().and_then(Watch::past_topic));
+        let past = call.watch.as_mut().map(Watch::past_topic).unwrap_or_default();
+        keep_topic(call.recording.folder(), &name, "seam", past);
         match call.recording.split(&self.config.out, &call.target, &self.config.sound, between, keep) {
             Ok(done) => {
                 call.started = Instant::now() - Duration::from_millis(ms.saturating_sub(cut.start));
@@ -1048,7 +1058,7 @@ impl Autopilot<'_> {
         let name = call.target.name();
         if let Some(watch) = call.watch.take() {
             let (exe, habits, topic) = watch.finish(e.reason == "call-ended");
-            keep_topic(call.recording.folder(), &exe, topic);
+            keep_topic(call.recording.folder(), &exe, "end", topic);
             self.habits.insert(exe, habits);
         }
         let (app, recording) = (call.target.exe().map(str::to_owned), call.recording);

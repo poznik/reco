@@ -5,6 +5,7 @@
 //!           [--sound-after N] [--sound-until N] [--tone ГЦ] [--hear ПОРТ] [--voice ФАЙЛ --voice-at МС] [--output ИМЯ] [--no-mic]
 //!           [--leave N --return N] [--move-at N --move-to ИМЯ [--move-back N]] [--played ФАЙЛ] [--seize ИМЯ] [--seize-mic]
 //!           [--beep-to ИМЯ --beep-at N] [--mic-off С ПО ...] [--window НОМЕР С ПО ЗАГОЛОВОК ...]
+//!           [--popup НОМЕР С ПО ЗАГОЛОВОК ...]
 //!           [--parked ИМЯ] [--listens ИМЯ --listens-at N] [--keep-listening] [--run ПРОГРАММА ...]
 //! fake-call outputs | mics
 //!
@@ -20,6 +21,7 @@
 //! --beep-to и --beep-at — с этой секунды каждые 4 с играть короткий громкий сигнал на другом устройстве;
 //! --mic-off — отпустить микрофон на эти секунды, вывод остаётся: так выглядит переход на другую встречу;
 //! --window — на эти секунды окно с заголовком, одно за другим под тем же номером — смена заголовка;
+//! --popup — то же, но всплывающее окно, каким программы показывают меню и подсказки;
 //! --parked — вывод на этом устройстве открыт и остановлен, как у Elseconf после сигнала на мониторе;
 //! --listens и --listens-at — с этой секунды слушать всё, что играет это устройство, как для подавления эха;
 //! --keep-listening — слушать и после выхода из созвона;
@@ -151,9 +153,12 @@ fn main() -> Res<()> {
     let mut next_beep = number("--beep-at", 4)?;
     let span = |a: &str, b: &str| -> Res<std::ops::Range<u64>> { Ok(a.parse()?..b.parse()?) };
     let offs = every("--mic-off", 2).into_iter().map(|v| span(&v[0], &v[1])).collect::<Res<Vec<_>>>()?;
-    let titles = every("--window", 4).into_iter().map(|v| Ok((&v[0], span(&v[1], &v[2])?, &v[3])));
-    let titles = titles.collect::<Res<Vec<_>>>()?;
-    let mut shown: HashMap<&String, (Fake, &String)> = HashMap::new();
+    let named = |flag: &str, service: bool| {
+        let list = every(flag, 4).into_iter().map(move |v| Ok(((service, &v[0]), span(&v[1], &v[2])?, &v[3])));
+        list.collect::<Res<Vec<_>>>()
+    };
+    let titles = [named("--window", false)?, named("--popup", true)?].concat();
+    let mut shown: HashMap<(bool, &String), (Fake, &String)> = HashMap::new();
     let category = number("--category", 0)? as i32;
     let quiet = if has("--silent") { u64::MAX } else { number("--sound-after", 0)? * 16_000 };
     let sounds = quiet..number("--sound-until", u64::MAX / 16_000)? * 16_000;
@@ -261,13 +266,13 @@ fn main() -> Res<()> {
         }
         for number in titles.iter().map(|t| t.0) {
             let wanted = titles.iter().find(|t| t.0 == number && t.1.contains(&second)).map(|t| t.2);
-            match (wanted, shown.get_mut(number)) {
-                (Some(title), None) => _ = shown.insert(number, (Fake::open(title)?, title)),
+            match (wanted, shown.get_mut(&number)) {
+                (Some(title), None) => _ = shown.insert(number, (Fake::open(title, number.0)?, title)),
                 (Some(title), Some((window, old))) if *old != title => {
                     window.rename(title);
                     *old = title;
                 }
-                (None, Some(_)) => _ = shown.remove(number),
+                (None, Some(_)) => _ = shown.remove(&number),
                 _ => {}
             }
         }

@@ -1,6 +1,6 @@
 """Разбор работы Reco за последние дни: сбои, потери звука, нелогичности.
 
-    python tools/analyze.py [--days 3] [--dir ПАПКА] [--tests]
+    python tools/analyze.py [--days 3] [--dir ПАПКА] [--tests] [--names [ПАПКА_ВСТРЕЧИ]]
 
 Читает журнал ПАПКА/logs/reco-ГГГГ-ММ-ДД.jsonl и папки встреч. Ничего не меняет, звук не слушает.
 События и правила описаны в docs/03-LOGS.md. Нужен только Python 3.11+.
@@ -24,6 +24,8 @@ ERRORS = {"app.panic": "программа упала", "app.failed": "прог�
           "settings.broken": "файл настроек испорчен и отложен", "settings.save_failed": "настройки не сохранились",
           "disk.low": "мало места на диске", "audio.delete_failed": "старый звук не удалился",
           "process.mark_failed": "состояние обработки не записалось в папку встречи",
+          "name.note_failed": "причина выбора названия не записалась в папку встречи",
+          "call.topic_failed": "тема из окна не записалась в папку встречи",
           "settings.folder": "папка встреч недоступна", "calendar.save_failed": "встреча из календаря не записалась",
           "meeting.draft_failed": "тема не попала в запись", "meeting.not_moved": "встреча не переехала в новую папку",
           "meeting.swap_failed": "встреча не разделилась или не объединилась, прежние файлы на месте",
@@ -32,6 +34,17 @@ ERRORS = {"app.panic": "программа упала", "app.failed": "прог�
           "meeting.settle_failed": "прежняя запись после деления или объединения не убралась в корзину",
           "window.no_channel": "окно не может связаться с Reco",
           "app.no_window": "рядом с программой нет окна"}
+# почему встреча названа так
+SOURCES = {"own": "имя от человека", "calendar": "событие календаря", "window": "тема окна", "none": "без названия", None: "?"}
+WHY = {"time": "подошло по времени", "topic": "похоже на тему окна", "window": "тема стоит в окне созвона", "dropped": "тема из окна оказалась ошибкой",
+       "alien": "на тему окна не похоже ни одно событие", "none": "ничего не подошло", "only": "годился один заголовок",
+       "longest": "висел дольше других", "unclear": "не понять, какое окно главное", "early": "выбирать было рано"}
+# почему вариант взят или отвергнут
+VARIANT = {"chosen": "ВЫБРАН", "second": "предложен вторым", "hint": "предложен как подсказка", "after": "появился после конца", "start": "только в первые секунды",
+           "main": "главное окно", "usual": "бывает на каждом созвоне", "service": "всплывающее окно", "brief": "мелькнул", "shorter": "висел меньше выбранного",
+           "unclear": "не понять, чьё окно", "program": "имя программы", "empty": "общие слова", "link": "ссылка", "room": "имя комнаты",
+           "calendar": "календарь не выбран", "all_day": "на весь день", "declined": "отклонено", "cancelled": "отменено", "time": "другое время",
+           "weak": "слабо подходит", "topic": "не похоже на тему окна", "twin": "та же встреча в другом календаре", "worse": "есть лучше"}
 STAGES = {"text": "расшифровка", "voices": "узнавание голосов", "summary": "итоги"}
 
 
@@ -337,6 +350,21 @@ def check_between(calls, report):
             report.add(NOTE, e, f"{call.app}: следующая встреча началась через {secs(e.d['start_ms'] - e.d['end_ms'])} после {call.folder}, записи разделены {by}")
 
 
+def check_names(events, report):
+    """Человек поправил название, которое выбрал Reco, или оно сменилось посреди записи."""
+    auto, told = {}, set()
+    for e in events:
+        folder = e.d.get("folder")
+        if e.name == "name.chosen":
+            if e.d["was"] == "calendar" and e.d["from"] == "window":
+                report.add(NOTE, e, f"{folder}: событие календаря отменено, встреча названа по окну")
+            auto[folder] = e
+        elif e.name == "meeting.named" and not e.d.get("error") and folder in auto and e.d["how"] != "back" and folder not in told:
+            told.add(folder)
+            was = auto[folder].d
+            report.add(ODD, e, f"{folder}: название поправил человек. Reco выбрал: {SOURCES.get(was['from'], was['from'])}, {WHY.get(was['why'], was['why'])}")
+
+
 def check_updates(events, guards, alive, report):
     """Обновление самого Reco. Страж работает отдельной программой, у него свой запуск."""
     for e in events:
@@ -535,6 +563,7 @@ def analyze(folder, since, tests=False):
     own = sorted((e for run in runs for e in run.events), key=lambda e: e.t)
     check_parts(own, report)
     check_updates(own, guards, running, report)
+    check_names(own, report)
     work = Work(runs, workers)
     check_work(work, calls, report)
     if folder.exists():
@@ -559,7 +588,34 @@ def others(runs):
     return total
 
 
-def show(folder, since, tests):
+def variant(ev, v):
+    """Строка о заголовке окна или событии календаря."""
+    if ev == "call.topic":
+        about = f"окно {v['window']}, виден {v['shown_s']} с, с {v['from_s']} по {v['to_s']} с"
+    else:
+        marks = [f"начало {v['shift_min']:+} мин", f"людей {v['people']}"] + ["ссылка"] * v["link"]
+        marks += [f"{name} {v[key]}" for key, name in (("score", "оценка"), ("alike", "сходство")) if v[key] is not None]
+        about = ", ".join(marks)
+    return f"      {VARIANT.get(v['why'], v['why'])}: «{v['text'] or 'из невыбранного календаря'}» ({about})"
+
+
+def names(folder, id):
+    """Как выбирали название встречи, вместе со словами: они лежат только в её папке."""
+    try:
+        notes = json.loads((meetings(pathlib.Path(folder)) / id / ".reco.json").read_text("utf-8")).get("name_log") or []
+    except (OSError, ValueError):
+        return []
+    out = []
+    for n in notes:
+        window = n["ev"] == "call.topic"
+        when = {"live": "по ходу записи", "seam": "на стыке встреч", "end": "в конце"}[n["when"]] if window else "по ходу записи" if n["live"] else "после записи"
+        rows = [variant(n["ev"], v) for v in n["variants" if window else "events"] if window or v["why"] != "time"]
+        out.append(f"    {n['t'][11:19]} {'окна' if window else 'календарь'}, {when}: {WHY.get(n['why'], n['why'])}")
+        out += rows + [f"      ещё {n['more']}"] * bool(n["more"])
+    return out
+
+
+def show(folder, since, tests, names_of=None):
     runs, calls, found, work = analyze(folder, since, tests)
     print(f"Reco с {since:%Y-%m-%d %H:%M}, папка {folder}")
     if not runs:
@@ -579,6 +635,13 @@ def show(folder, since, tests):
         print(f"  {c.start.t:%m-%d %H:%M} {c.app}: {c.end.d['duration_ms'] / 60_000:.1f} мин, {c.end.d['reason']}, "
               f"голоса из {(details.get('call') or {}).get('source', '?')}, звук: микрофон {heard.get('mic', '?')} с, "
               f"звонок {heard.get('call', '?')} с, программа {heard.get('app', '?')} с" + ("" if c.end.d["keep"] else ", удалён"))
+    chosen = {e.d["folder"]: e for r in runs for e in r.events if e.name == "name.chosen"}
+    if chosen:
+        print("\nНазвания" + ("" if names_of else ". Все варианты со словами: --names или --names ПАПКА_ВСТРЕЧИ"))
+    for id, e in sorted(chosen.items()):
+        if names_of in (None, "", id):
+            print(f"  {id}: {SOURCES.get(e.d['from'], e.d['from'])}, {WHY.get(e.d['why'], e.d['why'])}")
+            print("".join(line + "\n" for line in names(folder, id)) if names_of is not None else "", end="")
     if work.texts:
         print("\nОбработка")
     for name, e in sorted(work.texts.items()):
@@ -602,12 +665,13 @@ def main():
     p.add_argument("--days", type=float, default=3)
     p.add_argument("--dir", type=pathlib.Path, help="по умолчанию Reco и Reco Probe в папке пользователя")
     p.add_argument("--tests", action="store_true", help="показывать и проверочные запуски")
+    p.add_argument("--names", nargs="?", const="", metavar="ПАПКА_ВСТРЕЧИ", help="из чего выбирали названия, вместе со словами")
     a = p.parse_args()
     homes = [a.dir] if a.dir else [p for p in (pathlib.Path.home() / n for n in ("Reco", "Reco Probe")) if p.is_dir()]
     for n, home in enumerate(homes):
         if n:
             print()
-        show(home, datetime.now().astimezone() - timedelta(days=a.days), a.tests)
+        show(home, datetime.now().astimezone() - timedelta(days=a.days), a.tests, a.names)
 
 
 if __name__ == "__main__":

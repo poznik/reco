@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use windows::Win32::Foundation::{HWND, LPARAM, TRUE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, EnumWindows, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SetWindowTextW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE,
+    PeekMessageW, SW_SHOWNOACTIVATE, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows_core::{BOOL, HSTRING, w};
 
@@ -32,20 +33,48 @@ unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
     TRUE
 }
 
-/// Окно с заголовком для поддельного созвона: одна точка за краем экрана, фокус не берёт.
-pub struct Fake(HWND);
+/// Видимое окно программы.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: u64,
+    pub title: String,
+    /// Подсказка, меню, панелька: на такое окно не переключиться, и о теме встречи оно не говорит.
+    pub service: bool,
+}
+
+/// Окно, которого нет в Alt+Tab: панелька, окно без фокуса или вспомогательное окно без полосы заголовка.
+/// Стиль и владельца Windows отдаёт сама, программу это не будит.
+fn is_service(window: HWND) -> bool {
+    let (style, extra) = unsafe { (GetWindowLongW(window, GWL_STYLE), GetWindowLongW(window, GWL_EXSTYLE)) };
+    let has = |flags: i32, wanted: u32| flags as u32 & wanted == wanted;
+    let owned = unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|w| !w.is_invalid());
+    has(extra, WS_EX_TOOLWINDOW.0) || has(extra, WS_EX_NOACTIVATE.0) || owned && !has(style, WS_CAPTION.0)
+}
+
+/// Окно с заголовком для поддельного созвона: за краем экрана, без фокуса и кнопки на панели задач.
+pub struct Fake {
+    owner: HWND,
+    window: HWND,
+}
 
 impl Fake {
-    pub fn open(title: &str) -> windows_core::Result<Self> {
-        let (look, kind) = (WS_POPUP | WS_VISIBLE, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
-        let title = HSTRING::from(title);
-        unsafe {
-            CreateWindowExW(kind, w!("Static"), &title, look, -9000, -9000, 1, 1, None, None, None, None).map(Self)
-        }
+    /// `service` — всплывающее окно, каким программы показывают меню и подсказки.
+    pub fn open(title: &str, service: bool) -> windows_core::Result<Self> {
+        let (look, kind) =
+            if service { (WS_POPUP, WS_EX_NOACTIVATE) } else { (WS_POPUP | WS_CAPTION, WINDOW_EX_STYLE(0)) };
+        let open = |kind, title: &HSTRING, look, owner| unsafe {
+            CreateWindowExW(kind, w!("Static"), title, look, -9000, -9000, 1, 1, owner, None, None, None)
+        };
+        // у окна с владельцем нет кнопки на панели задач
+        let owner = open(WINDOW_EX_STYLE(0), &HSTRING::new(), WS_POPUP, None)?;
+        let fake = Self { owner, window: open(kind, &HSTRING::from(title), look, Some(owner))? };
+        // показанное сразу окно забрало бы фокус у того, с чем работает человек
+        let _ = unsafe { ShowWindow(fake.window, SW_SHOWNOACTIVATE) };
+        Ok(fake)
     }
 
     pub fn rename(&self, title: &str) {
-        let _ = unsafe { SetWindowTextW(self.0, &HSTRING::from(title)) };
+        let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(title)) };
     }
 
     /// Отвечает Windows, что программа жива.
@@ -61,7 +90,8 @@ impl Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.0) };
+        // вместе с владельцем закрывается и окно
+        let _ = unsafe { DestroyWindow(self.owner) };
     }
 }
 
@@ -71,8 +101,8 @@ impl Titles {
         Self { root, own: HashMap::new() }
     }
 
-    /// Видимые окна: номер и заголовок. Чужую программу Windows ради этого не будит.
-    pub fn read(&mut self) -> Vec<(u64, String)> {
+    /// Видимые окна с заголовком. Чужую программу Windows ради этого не будит.
+    pub fn read(&mut self) -> Vec<Shown> {
         let mut found: Vec<(HWND, u32)> = Vec::with_capacity(64);
         let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut found as *mut _ as isize)) };
         if found.iter().any(|(_, pid)| !self.own.contains_key(pid)) {
@@ -87,7 +117,8 @@ impl Titles {
         let own = found.into_iter().filter(|(_, pid)| self.own.get(pid) == Some(&true));
         own.filter_map(|(window, _)| {
             let len = unsafe { GetWindowTextW(window, &mut text) };
-            (len > 0).then(|| (window.0 as u64, String::from_utf16_lossy(&text[..len as usize])))
+            let title = (len > 0).then(|| String::from_utf16_lossy(&text[..len as usize]))?;
+            Some(Shown { id: window.0 as u64, title, service: is_service(window) })
         })
         .collect()
     }
@@ -102,7 +133,7 @@ mod tests {
 
     #[test]
     fn своё_занятое_окно_не_останавливает_обход() {
-        let _window = Fake::open("Окно этой программы").unwrap();
+        let _window = Fake::open("Окно этой программы", false).unwrap();
         let (send, done) = channel();
         // поток окна стоит здесь и сообщений не читает
         std::thread::spawn(move || send.send(Titles::new(std::process::id()).read()));

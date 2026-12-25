@@ -62,14 +62,13 @@ const TOPICS: [&str; 6] = ["Планёрка", "Ретро", "Обзор", "1:1 
 #[test]
 fn одна_встреча_или_две() {
     chains(1_000, |d| {
-        let main = d.chance(70).then(|| Window { id: 1, title: "Программа — логин".into() });
+        let main = d.chance(70).then(|| Window::new(1, "Программа — логин"));
         let known = d.chance(50);
         let habits = if known {
             // привычки прошлого созвона
             let mut s = Seams::new(0, Habits::default());
             for t in 0..90 {
-                let list =
-                    main.iter().cloned().chain([Window { id: 7, title: "Встреча · Старое".into() }]);
+                let list = main.iter().cloned().chain([Window::new(7, "Встреча · Старое")]);
                 s.look(t * 1000, list.collect());
             }
             s.finish(Some(main.iter().cloned().collect()))
@@ -79,7 +78,7 @@ fn одна_встреча_или_две() {
         let next = d.chance(50);
         let first = d.index(TOPICS.len());
         let second = if next { (first + d.of(1, TOPICS.len() as u64 - 1) as usize) % TOPICS.len() } else { first };
-        let meeting = |id: u64, topic: usize| Window { id, title: format!("Встреча · {}", TOPICS[topic]) };
+        let meeting = |id: u64, topic: usize| Window::new(id, format!("Встреча · {}", TOPICS[topic]));
         // созвон, пауза микрофона, созвон; окно закрывается и открывается около паузы
         let cut = d.of(90, 900);
         let back = cut + d.of(1, 15);
@@ -145,7 +144,9 @@ fn стык_при_любых_окнах() {
                 s.mic(now, held);
             }
             if d.chance(12) {
-                list = (0..d.of(0, 4)).map(|_| Window { id: d.of(1, 5), title: (*d.pick(&titles)).into() }).collect();
+                list = (0..d.of(0, 4))
+                    .map(|_| Window { service: d.chance(20), ..Window::new(d.of(1, 5), *d.pick(&titles)) })
+                    .collect();
             }
             if s.is_due(now) {
                 s.look(now, list.clone());

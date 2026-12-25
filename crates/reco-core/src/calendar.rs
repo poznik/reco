@@ -72,17 +72,26 @@ impl Event {
             "start": self.start, "end": self.end, "calendar": self.calendar, "key": self.key })
     }
 
-    /// Насколько событие похоже на запись по времени и ссылке. `None` — это не она.
-    fn score(&self, app: Option<&str>, start: u64, end: Option<u64>) -> Option<f64> {
-        if self.all_day || self.declined || self.title.is_empty() || cancelled(&self.title) || self.end <= self.start {
-            return None;
+    /// Насколько событие похоже на запись по времени и ссылке. Ошибка — почему это не она.
+    fn score(&self, app: Option<&str>, start: u64, end: Option<u64>) -> Result<f64, &'static str> {
+        if self.all_day {
+            return Err("all_day");
+        }
+        if self.declined {
+            return Err("declined");
+        }
+        if self.title.is_empty() || self.end <= self.start {
+            return Err("empty");
+        }
+        if cancelled(&self.title) {
+            return Err("cancelled");
         }
         // пока созвон идёт, известно только его начало
         let end = end.unwrap_or(start + MINUTE).max(start + 1);
         let len = end - start;
         let shared = end.min(self.end).saturating_sub(start.max(self.start.saturating_sub(EARLY)));
         if shared * 2 < len.min(10 * MINUTE) || shared == 0 {
-            return None;
+            return Err("time");
         }
         let late = start.abs_diff(self.start).min(30 * MINUTE) as f64 / (30 * MINUTE) as f64;
         let mut score = shared as f64 / len as f64 + 0.5 * (1.0 - late);
@@ -94,7 +103,7 @@ impl Event {
         score += if self.people.is_empty() && self.link.is_empty() { -0.6 } else { 0.2 };
         score -= if self.free { 0.3 } else { 0.0 };
         score += if self.accepted { 0.1 } else { 0.0 };
-        Some(score)
+        Ok(score)
     }
 }
 
@@ -135,6 +144,21 @@ pub fn unix_ms(iso: &str) -> Option<u64> {
     u64::try_from((days * 86_400 + seconds - offset * 60) * 1000 + ms).ok()
 }
 
+/// Событие и что с ним решили, когда искали встречу для записи.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Weighed {
+    pub event: Event,
+    /// Оценка по времени, ссылке и участникам.
+    pub score: Option<f64>,
+    /// Сходство с темой из окна.
+    pub alike: Option<f64>,
+    /// `chosen` — эта встреча, `second` — почти так же хороша, её предлагают человеку, `hint` — лучшая по
+    /// времени, но не похожа на тему окна и тоже только предлагается. Отказы: `calendar` — её календарь
+    /// не выбран, `all_day`, `declined`, `cancelled`, `empty`, `time` — идёт в другое время, `weak` — оценка
+    /// мала, `topic` — не похожа на тему окна, `twin` — та же встреча в другом календаре, `worse` — есть лучше.
+    pub why: &'static str,
+}
+
 /// Лучшая встреча и вторая, если она почти так же хороша.
 ///
 /// `calendars` — где искать, `None` — везде. `end` — конец записи, `None` — она ещё идёт.
@@ -148,31 +172,64 @@ pub fn pick(
     start: u64,
     end: Option<u64>,
 ) -> (Option<Event>, Option<Event>) {
-    let wanted = events.iter().filter(|e| calendars.is_none_or(|list| list.contains(&e.calendar)));
-    let mut fit: Vec<(f64, &Event)> = wanted.filter_map(|e| Some((e.score(app, start, end)?, e))).collect();
-    fit.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.start.cmp(&b.1.start)));
-    if let Some(topic) = topic {
-        let alike = fit.iter().filter_map(|(score, e)| Some((topic::alike(&topic.text, e)?, *score, *e)));
-        let mut alike: Vec<(f64, f64, &Event)> = alike.collect();
-        // самое похожее, а при равном сходстве — подходящее по времени и ссылке
-        alike.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)));
-        if let Some(best) = alike.first() {
-            fit = alike.iter().filter(|a| a.0 == best.0).map(|a| (a.1, a.2)).collect();
-        } else {
-            fit.retain(|f| f.0 >= FITS);
-            if topic.names {
-                return (None, fit.first().map(|f| f.1.clone()));
-            }
-        }
-    } else {
-        fit.retain(|f| f.0 >= FITS);
-    }
-    // одна и та же встреча бывает в двух календарях
-    let second = fit.iter().skip(1).find(|(score, e)| {
-        let best = fit[0];
-        best.0 - score <= RIVAL && !(e.title == best.1.title && e.start == best.1.start)
+    taken(&weigh(events, calendars, app, topic, start, end))
+}
+
+/// Выбранная встреча и та, что предлагается вместо неё.
+pub fn taken(all: &[Weighed]) -> (Option<Event>, Option<Event>) {
+    let get = |wanted: &[&str]| all.iter().find(|w| wanted.contains(&w.why)).map(|w| w.event.clone());
+    (get(&["chosen"]), get(&["second", "hint"]))
+}
+
+/// То же, что [`pick`], но по каждому событию видно, почему оно выбрано или нет. Лучшие впереди.
+pub fn weigh(
+    events: &[Event],
+    calendars: Option<&[String]>,
+    app: Option<&str>,
+    topic: Option<&Topic>,
+    start: u64,
+    end: Option<u64>,
+) -> Vec<Weighed> {
+    let weighed = events.iter().map(|e| {
+        let wanted = calendars.is_none_or(|list| list.contains(&e.calendar));
+        let score = if wanted { e.score(app, start, end) } else { Err("calendar") };
+        let alike = topic.filter(|_| score.is_ok()).and_then(|t| topic::alike(&t.text, e));
+        Weighed { event: e.clone(), score: score.ok(), alike, why: score.err().unwrap_or("worse") }
     });
-    (fit.first().map(|f| f.1.clone()), second.map(|f| f.1.clone()))
+    let mut all: Vec<Weighed> = weighed.collect();
+    // самое похожее на тему, а при равном сходстве — подходящее по времени и ссылке
+    all.sort_by(|a, b| {
+        let by = |w: &Weighed| (w.alike.unwrap_or(-1.0), w.score.unwrap_or(f64::MIN));
+        let (a_by, b_by) = (by(a), by(b));
+        b_by.0.total_cmp(&a_by.0).then(b_by.1.total_cmp(&a_by.1)).then(a.event.start.cmp(&b.event.start))
+    });
+    let likest = all.first().and_then(|w| w.alike);
+    for w in &mut all {
+        match w.score {
+            Some(_) if likest.is_some() && w.alike.is_none() => w.why = "topic",
+            Some(score) if likest.is_none() && score < FITS => w.why = "weak",
+            _ => {}
+        }
+    }
+    // тема окна названа верно, а в календаре такой встречи нет
+    let alien = likest.is_none() && topic.is_some_and(|t| t.names);
+    let mut best: Option<(f64, String, u64)> = None;
+    let mut second = false;
+    for w in all.iter_mut().filter(|w| w.why == "worse" && w.alike == likest) {
+        let score = w.score.unwrap_or_default();
+        match &best {
+            None => {
+                w.why = if alien { "hint" } else { "chosen" };
+                best = Some((score, w.event.title.clone(), w.event.start));
+            }
+            Some(_) if alien => w.why = "topic",
+            // одна и та же встреча бывает в двух календарях
+            Some((_, title, start)) if *title == w.event.title && *start == w.event.start => w.why = "twin",
+            Some((top, ..)) if !second && top - score <= RIVAL => (w.why, second) = ("second", true),
+            Some(_) => {}
+        }
+    }
+    all
 }
 
 /// Из чего человек выбирает встречу сам: те, что идут в момент `at`, и соседние по времени.
@@ -283,6 +340,41 @@ mod tests {
         let topic = Topic { text: "Созвон А".into(), names: true };
         let found = pick(&twice, None, None, Some(&topic), 599 * MINUTE, Some(630 * MINUTE)).0;
         assert_eq!(found.map(|e| e.start), Some(600 * MINUTE));
+    }
+
+    #[test]
+    fn у_каждого_события_своя_причина() {
+        let link = "https://firma.ktalk.ru/abc";
+        let other = Event { calendar: "home".into(), ..event("Дома", 600, 660, link, &["Анна"]) };
+        let list = [
+            event("Планёрка", 600, 660, link, &["Анна"]),
+            event("Планёрка", 600, 660, link, &["Анна"]),
+            event("Ретро", 600, 660, link, &["Борис"]),
+            event("Обзор", 600, 660, link, &["Вера"]),
+            event("Вечером", 1100, 1160, link, &["Вера"]),
+            Event { declined: true, ..event("Отказ", 600, 660, link, &[]) },
+            other,
+        ];
+        let why = |topic: Option<&str>, names: bool| -> Vec<(String, &str)> {
+            let topic = topic.map(|t| Topic { text: t.into(), names });
+            let work = [String::new()];
+            let all = weigh(&list, Some(&work), Some("ktalk.exe"), topic.as_ref(), 600 * MINUTE, Some(650 * MINUTE));
+            assert_eq!(all.len(), list.len());
+            let mut out: Vec<_> = all.into_iter().map(|w| (w.event.title, w.why)).collect();
+            out.sort();
+            out
+        };
+        let as_list =
+            |l: &[(&str, &'static str)]| -> Vec<(String, &str)> { l.iter().map(|&(t, w)| (t.to_owned(), w)).collect() };
+        let rest = [("Вечером", "time"), ("Дома", "calendar")];
+        let by_time = [("Обзор", "worse"), ("Отказ", "declined"), ("Планёрка", "chosen"), ("Планёрка", "twin")];
+        let whole = |a: &[(&str, &'static str)], last| as_list(&[&rest, a, &[last]].concat());
+        assert_eq!(why(None, true), whole(&by_time, ("Ретро", "second")));
+        assert_eq!(why(Some("Прогноз погоды"), false), why(None, true), "вкладка браузера ничего не решает");
+        let by_topic = [("Обзор", "topic"), ("Отказ", "declined"), ("Планёрка", "topic"), ("Планёрка", "topic")];
+        assert_eq!(why(Some("Ретро"), true), whole(&by_topic, ("Ретро", "chosen")));
+        let alien = [("Обзор", "topic"), ("Отказ", "declined"), ("Планёрка", "hint"), ("Планёрка", "topic")];
+        assert_eq!(why(Some("Срочный разбор"), true), whole(&alien, ("Ретро", "topic")));
     }
 
     #[test]

@@ -20,11 +20,12 @@ use reco_core::journal::{self, Value, json};
 use reco_core::parts::Found;
 use reco_core::settings::{Processing, Settings};
 use reco_core::stages::{self, Step, Task, Want};
-use reco_core::{library, models, people, topic};
+use reco_core::{library, models, people};
 use reco_win::child::Family;
 use reco_win::system::{Local, unix_ms, unix_now};
 
 use crate::autopilot::Event;
+use crate::naming;
 use crate::parts::{self, Done};
 use crate::store::name_of;
 use crate::wincal;
@@ -779,7 +780,7 @@ impl Loop<'_> {
                 let mut live = (e.name != "recording.stopped").then(unix_ms);
                 if let Some((topic, began)) = &e.topic {
                     live = Some(*began);
-                    match library::set_topic(&e.folder, topic) {
+                    match naming::change(&e.folder, "window", || library::set_topic(&e.folder, topic)) {
                         Ok(true) => (self.shared.changed)(),
                         // запись уже закрыта, со своей темой её разберёт `recording.stopped`
                         Ok(false) => return,
@@ -1039,8 +1040,12 @@ impl Loop<'_> {
     /// Ищет встречу для записи. `live` — она ещё идёт и началась в это время.
     fn recognize(&mut self, folder: &Path, app: Option<&str>, live: Option<u64>) {
         let calendar = guard(&self.shared.settings).calendar();
-        if !calendar.on || !folder.is_dir() || library::is_picked(folder) {
+        if !folder.is_dir() {
             return;
+        }
+        let skip = if calendar.on { library::is_picked(folder).then_some("picked") } else { Some("off") };
+        if let Some(why) = skip {
+            return journal::info("calendar.skipped", json!({ "folder": name_of(folder), "why": why }));
         }
         let now = unix_ms();
         let live = live.map(|start| (app.map(str::to_owned), start, None));
@@ -1132,18 +1137,14 @@ fn attach(
     end: Option<u64>,
 ) -> bool {
     let topic = library::topic(folder);
-    let (best, other) = calendar::pick(events, only, app, topic.as_ref(), start, end);
-    let by = topic.as_ref().map(|t| best.as_ref().is_some_and(|e| topic::alike(&t.text, e).is_some()));
-    journal::info(
-        "calendar.matched",
-        json!({ "folder": name_of(folder), "found": best.is_some(), "second": other.is_some(), "live": end.is_none(),
-            // была ли тема в окне и по ней ли выбрано; сама тема в журнал не идёт
-            "topic": topic.as_ref().map(|t| if t.names { "window" } else { "browser" }), "by_topic": by,
-            "people": best.as_ref().map(|e| e.people.len()), "candidates": events.len(),
-            "shift_min": best.as_ref().map(|e| (start as i64 - e.start as i64) / 60_000) }),
-    );
-    let found = best.is_some();
-    set_event(folder, &(best, other), all);
+    let weighed = calendar::weigh(events, only, app, topic.as_ref(), start, end);
+    let taken = calendar::taken(&weighed);
+    let found = taken.0.is_some();
+    naming::change(folder, naming::why(&weighed, topic.as_ref()), || {
+        set_event(folder, &taken, all);
+        // о находке говорим, когда она уже в файле
+        naming::by_calendar(folder, &weighed, topic.as_ref(), start, end.is_none());
+    });
     found
 }
 
