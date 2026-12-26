@@ -1,6 +1,7 @@
 //! Мелочи Windows: COM, событие, часы, расход процесса.
 
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, SYSTEMTIME, WAIT_OBJECT_0};
@@ -98,6 +99,40 @@ pub fn slept_ms() -> u64 {
     unsafe {
         let _ = QueryUnbiasedInterruptTime(&mut awake);
         GetTickCount64().saturating_sub(awake / 10_000)
+    }
+}
+
+/// Сколько мы ждём кого-то, без сна компьютера: спали тогда оба, и проснувшийся Reco не должен
+/// принять это за зависание. Счётчик Windows здесь не годится: сон S0 он учитывает только после пробуждения.
+pub struct Waited {
+    total: Duration,
+    last: Instant,
+}
+
+impl Waited {
+    /// Больше между шагами проходит, только если Reco сам стоял.
+    const STEP: Duration = Duration::from_secs(5);
+
+    pub fn new() -> Self {
+        Self { total: Duration::ZERO, last: Instant::now() }
+    }
+
+    /// Прибавляет время с прошлого шага и отвечает, сколько набралось. Звать чаще, чем раз в [`Waited::STEP`].
+    pub fn step(&mut self) -> Duration {
+        let now = Instant::now();
+        self.add(now - self.last);
+        self.last = now;
+        self.total
+    }
+
+    fn add(&mut self, passed: Duration) {
+        self.total += passed.min(Self::STEP);
+    }
+}
+
+impl Default for Waited {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -249,4 +284,19 @@ pub fn catch_ctrl_c(signal: &Arc<Signal>) -> Result<()> {
 
 pub fn quit_requested() -> bool {
     QUIT.get().is_some_and(|(_, flag)| flag.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn сон_в_ожидание_не_входит() {
+        let mut waited = Waited::new();
+        (0..200).for_each(|_| waited.add(Duration::from_secs(1)));
+        waited.add(Duration::from_secs(8 * 3600));
+        assert_eq!(waited.total, Duration::from_secs(205));
+        (0..100).for_each(|_| waited.add(Duration::from_secs(1)));
+        assert!(waited.step() >= Duration::from_secs(305));
+    }
 }

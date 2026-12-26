@@ -6,7 +6,7 @@
 //!           [--leave N --return N] [--move-at N --move-to ИМЯ [--move-back N]] [--played ФАЙЛ] [--seize ИМЯ] [--seize-mic]
 //!           [--beep-to ИМЯ --beep-at N] [--mic-off С ПО ...] [--window НОМЕР С ПО ЗАГОЛОВОК ...]
 //!           [--popup НОМЕР С ПО ЗАГОЛОВОК ...]
-//!           [--parked ИМЯ] [--listens ИМЯ --listens-at N] [--keep-listening] [--run ПРОГРАММА ...]
+//!           [--reopen] [--parked ИМЯ] [--listens ИМЯ --listens-at N] [--keep-listening] [--run ПРОГРАММА ...]
 //! fake-call outputs | mics
 //!
 //! --silent — вывод открыт, но молчит; --category 3 — звук связи, как у Teams и Elseconf;
@@ -22,6 +22,7 @@
 //! --mic-off — отпустить микрофон на эти секунды, вывод остаётся: так выглядит переход на другую встречу;
 //! --window — на эти секунды окно с заголовком, одно за другим под тем же номером — смена заголовка;
 //! --popup — то же, но всплывающее окно, каким программы показывают меню и подсказки;
+//! --reopen — звук открывает дочерний процесс, после сбоя звука новый: сама программа остаётся;
 //! --parked — вывод на этом устройстве открыт и остановлен, как у Elseconf после сигнала на мониторе;
 //! --listens и --listens-at — с этой секунды слушать всё, что играет это устройство, как для подавления эха;
 //! --keep-listening — слушать и после выхода из созвона;
@@ -171,6 +172,19 @@ fn main() -> Res<()> {
         let mut rest: Vec<&String> = args.iter().filter(|a| *a != "--child").collect();
         let status = std::process::Command::new(std::env::current_exe()?).args(rest.drain(..)).status()?;
         std::process::exit(status.code().unwrap_or(1));
+    }
+    // программа остаётся, а звук после сбоя открывает заново
+    if has("--reopen") {
+        let (began, own) = (Instant::now(), std::env::current_exe()?);
+        while let Some(left @ 1..) = seconds.checked_sub(began.elapsed().as_secs()) {
+            let rest = args[1..].iter().filter(|a| *a != "--reopen");
+            if std::process::Command::new(&own).arg(left.to_string()).args(rest).status()?.success() {
+                break;
+            }
+            eprintln!("звук оборвался на {:.1} с", began.elapsed().as_secs_f32());
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        return Ok(());
     }
 
     let (mut sound, rate): (Box<dyn FnMut() -> i16>, _) = if has("--hear") {

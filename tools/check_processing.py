@@ -468,6 +468,9 @@ def calendar():
     time.sleep(2.5)
     reco.send("Остановить запись")
     reco.wait("call.ended")
+    end = time.monotonic() + 5  # строка журнала опережает файл на несколько миллисекунд
+    while len(reco.saved()) < 2 and time.monotonic() < end:
+        time.sleep(0.01)
     title = [m["calendar"]["title"] for _, m in reco.saved() if m["title"] is None and _.name != folder.name]
     assert title == ["Созвон сейчас"], reco.saved()
     ends = [(q["from"], q["to"]) for q in fake.asked]

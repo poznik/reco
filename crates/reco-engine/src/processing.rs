@@ -22,7 +22,7 @@ use reco_core::settings::{Processing, Settings};
 use reco_core::stages::{self, Step, Task, Want};
 use reco_core::{library, models, people};
 use reco_win::child::Family;
-use reco_win::system::{Local, unix_ms, unix_now};
+use reco_win::system::{Local, Waited, unix_ms, unix_now};
 
 use crate::autopilot::Event;
 use crate::naming;
@@ -1262,7 +1262,7 @@ fn call(shared: &Shared, job: &Value, patience: Duration, tick: &mut dyn FnMut(O
             let _ = say.send(serde_json::from_str::<Value>(&line).unwrap_or_default());
         }
     });
-    let mut heard = Instant::now();
+    let mut silent = Waited::new();
     let mut part = None;
     loop {
         if !tick(part.take()) {
@@ -1271,7 +1271,7 @@ fn call(shared: &Shared, job: &Value, patience: Duration, tick: &mut dyn FnMut(O
         }
         match lines.recv_timeout(Duration::from_secs(1)) {
             Ok(v) => {
-                heard = Instant::now();
+                silent = Waited::new();
                 if v.get("done").is_some() {
                     let _ = family.child.wait();
                     return End::Done(v["done"].clone());
@@ -1284,7 +1284,7 @@ fn call(shared: &Shared, job: &Value, patience: Duration, tick: &mut dyn FnMut(O
                 }
                 part = v["part"].as_f64();
             }
-            Err(RecvTimeoutError::Timeout) if heard.elapsed() < patience => {}
+            Err(RecvTimeoutError::Timeout) if silent.step() < patience => {}
             Err(RecvTimeoutError::Timeout) => {
                 family.kill();
                 return broken(format!("обработка зависла: молчала {} с", patience.as_secs()));
@@ -1439,12 +1439,12 @@ fn run_hook(
         let _ = writeln!(input, "{data}");
     }
     begun();
-    let started = Instant::now();
+    let mut waited = Waited::new();
     loop {
         if let Some(status) = family.child.try_wait().map_err(text)? {
             return Ok(status.code().unwrap_or(-1));
         }
-        if started.elapsed() > limit {
+        if waited.step() > limit {
             family.kill();
             return Err(format!("не уложился в {} с", limit.as_secs()));
         }

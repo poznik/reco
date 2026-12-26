@@ -12,6 +12,7 @@ use reco_core::summary::{About, TEMPLATE, prompt, tidy};
 use reco_core::talk::{self, Names};
 use reco_win::child::Family;
 use reco_win::secrets;
+use reco_win::system::Waited;
 
 use crate::{Fault, Res, net, save};
 
@@ -119,11 +120,12 @@ pub fn run_program(mut command: Command, prompt: &str, name: &str, file: bool, l
         let _ = std::io::Read::read_to_end(&mut errors, &mut all);
         String::from_utf8_lossy(&all).into_owned()
     });
+    let mut waited = Waited::new();
     let status = loop {
         if let Some(status) = family.child.try_wait()? {
             break status;
         }
-        if started.elapsed() > limit {
+        if waited.step() > limit {
             family.kill();
             let _ = fs::remove_dir_all(&room);
             return Err(Fault::again("slow", format!("{name} не ответил за {} с", limit.as_secs())));
