@@ -1,9 +1,10 @@
 """Долгий прогон одним и тем же Reco: запись на три часа, 500 коротких созвонов подряд и ночь в ожидании.
 
-    python tools/check_long.py
+    python tools/check_long.py [запись] [короткие] [ожидание]     без имён — все три
 
 `RECO_HOURS` (3) — длина записи, `RECO_CALLS` (500) — сколько коротких созвонов, `RECO_UNTIL` (`08:00`) — до какого часа ждать,
-`RECO_EVERY` (30) — через сколько секунд замер.
+`RECO_EVERY` (30) — через сколько секунд замер, `RECO_TOGETHER` (1) — по сколько коротких созвонов сразу. Утечку после созвонов
+за полторы минуты покажет ступень «короткие» с `RECO_CALLS=96 RECO_TOGETHER=8`.
 Очередь остальных проверок не занимает: рядом с ним можно работать. Звук — тихие щелчки, микрофон открывается, но в файлы не
 пишется. Для ночи лучше проводной вывод: наушники без дела отключаются сами. Ход виден в `<папка>/long/samples.jsonl`.
 """
@@ -14,6 +15,7 @@ import os
 import pathlib
 import random
 import subprocess
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -26,12 +28,33 @@ from check_capture import RATE, WORK, app, call
 from check_tray import Reco
 
 HOURS, CALLS = float(os.environ.get("RECO_HOURS") or 3), int(os.environ.get("RECO_CALLS") or 500)
+TOGETHER = int(os.environ.get("RECO_TOGETHER") or 1)
 UNTIL = os.environ.get("RECO_UNTIL") or "08:00"
 EVERY_S = float(os.environ.get("RECO_EVERY") or 30)  # для короткой пробы самой проверки
-kernel, user32, psapi = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32"), ctypes.WinDLL("psapi")
+kernel, user32, psapi, ntdll = (ctypes.WinDLL(n) for n in ("kernel32", "user32", "psapi", "ntdll"))
 kernel.OpenProcess.restype = wintypes.HANDLE
 for f in (kernel.GetProcessHandleCount, kernel.GetProcessTimes, user32.GetGuiResources, psapi.GetProcessMemoryInfo):
     f.argtypes = None
+ntdll.RtlCreateQueryDebugBuffer.restype = ctypes.c_void_p
+
+
+def heap_kb(pid):
+    """Сколько программа занимает в куче на самом деле. Выделенная память для поиска утечек не годится: после созвонов
+    Windows держит освобождённое про запас, и она растёт на мегабайты сама."""
+    word = lambda at: ctypes.c_uint64.from_address(at).value
+    buffer, busy = ntdll.RtlCreateQueryDebugBuffer(0, 0), 0
+    try:
+        code = ntdll.RtlQueryProcessDebugInformation(pid, 0x14, ctypes.c_void_p(buffer))  # кучи и их блоки
+        assert code == 0, f"куча не отвечает: {code & 0xFFFFFFFF:#x}"
+        heaps = word(buffer + 112)
+        for i in range(ctypes.c_uint32.from_address(heaps).value):
+            heap = heaps + 8 + i * 96
+            if count := ctypes.c_uint32.from_address(heap + 36).value:
+                blocks = np.frombuffer((ctypes.c_uint64 * (count * 4)).from_address(word(heap + 80)), np.uint64).reshape(-1, 4)
+                busy += int(blocks[blocks[:, 1] & 1 == 1, 0].sum())  # младший бит — блок занят
+        return busy / 1024
+    finally:
+        ntdll.RtlDestroyQueryDebugBuffer(ctypes.c_void_p(buffer))
 
 
 class Memory(ctypes.Structure):
@@ -48,14 +71,14 @@ class Watch:
         self.file = open(reco.home / "samples.jsonl", "a", encoding="utf-8")
         threading.Thread(target=self.run, daemon=True).start()
 
-    def sample(self):
+    def sample(self, stage=None, **more):
         memory, handles, times = Memory(size=ctypes.sizeof(Memory)), wintypes.DWORD(), [wintypes.FILETIME() for _ in range(4)]
         assert psapi.GetProcessMemoryInfo(self.process, ctypes.byref(memory), memory.size), "Reco больше нет"
         kernel.GetProcessHandleCount(self.process, ctypes.byref(handles))
         kernel.GetProcessTimes(self.process, *map(ctypes.byref, times))
         cpu = sum((t.dwHighDateTime << 32 | t.dwLowDateTime) / 10_000 for t in times[2:])
-        one = {"t": round(time.time(), 1), "stage": self.stage, "private_mb": round(memory.private / 2**20, 2), "ram_mb": round(memory.ram / 2**20, 2),
-               "handles": handles.value, "gdi": user32.GetGuiResources(self.process, 0), "user": user32.GetGuiResources(self.process, 1), "cpu_ms": round(cpu)}
+        one = {"t": round(time.time(), 1), "stage": stage or self.stage, "private_mb": round(memory.private / 2**20, 2), "ram_mb": round(memory.ram / 2**20, 2),
+               "handles": handles.value, "gdi": user32.GetGuiResources(self.process, 0), "user": user32.GetGuiResources(self.process, 1), "cpu_ms": round(cpu), **more}
         self.seen.append(one)
         self.file.write(json.dumps(one, ensure_ascii=False) + "\n")
         self.file.flush()
@@ -124,8 +147,9 @@ def drift(folder):
 
 
 def main():
-    long, short = app("long"), app("short")
-    reco = Reco("long", [long, short])
+    long, shorts = app("long"), [app(f"short{n}") for n in range(TOGETHER)]
+    short, wanted = shorts[0], sys.argv[1:] or ["запись", "короткие", "ожидание"]
+    reco = Reco("long", [long, *shorts], min_seconds=1)  # первые программы запускаются долго и держат микрофон меньше трёх секунд
     log, watch, told = Log(reco.home), Watch(reco), []
 
     def say(ok, text):
@@ -159,15 +183,24 @@ def main():
 
     def many():
         rest, before = random.Random(1), len([e for e in log.read() if e["ev"] == "call.ended"])
-        for n in range(1, CALLS + 1):
-            call(short, 3).wait()
-            log.wait("call.ended", before + n, 30)
+        rounds, idle = CALLS // TOGETHER, []
+        for n in range(1, rounds + 1):
+            for fake in [call(a, 3) for a in shorts]:
+                fake.wait()
+            log.wait("call.ended", before + n * TOGETHER, 30)
+            if n % max(1, rounds // 20) == 0:
+                # посреди созвона память и открытые объекты другие, сравнивать можно только покой
+                time.sleep(2)
+                idle.append((n * TOGETHER, watch.sample("покой", heap_kb=round(heap_kb(reco.process.pid)))))
             time.sleep(rest.choice((0, 0.3, 1.5)))
-        time.sleep(3)
         saved = [d for d in (reco.home / "meetings").iterdir() if (d / "meta.json").exists()]
         lengths = [json.loads((d / "meta.json").read_text("utf-8"))["duration_seconds"] for d in saved]
-        grown = watch.grown("короткие")
-        return len(saved) == CALLS + before and grown["private_mb"] < 3 and grown["handles"] <= 10 and grown["gdi"] <= 5, f"коротких созвонов {CALLS}, встреч {len(saved)}, короче всего {min(lengths)} с, рост {grown}"
+        idle = idle[len(idle) // 4:]  # первые созвоны разгоняют программу
+        kb, handles = (np.polyfit([n for n, _ in idle], [s[key] for _, s in idle], 1)[0] for key in ("heap_kb", "handles"))
+        handles, gdi = handles * 100, idle[-1][1]["gdi"] - idle[0][1]["gdi"]
+        return len(saved) == rounds * TOGETHER + before and kb < 2 and handles < 3 and gdi <= 5, (
+            f"коротких созвонов {rounds * TOGETHER}, встреч {len(saved)}, короче всего {min(lengths)} с, в покое на созвон {kb:+.2f} КБ, "
+            f"на сотню {handles:+.1f} открытых объектов, занято {idle[0][1]['heap_kb']} → {idle[-1][1]['heap_kb']} КБ, выделено {idle[-1][1]['private_mb']} МБ")
 
     def night():
         hour, minute = map(int, UNTIL.split(":"))
@@ -186,9 +219,9 @@ def main():
         return grown["private_mb"] < 2 and grown["handles"] <= 5 and grown["cpu"] < 0.5 and not extra, (
             f"ожидание {(end - begun).total_seconds() / 3600:.1f} ч, рост {grown}, лишних записей {extra}, утренний созвон пойман за {caught:.1f} с")
 
-    stage("запись", record)
-    stage("короткие", many)
-    stage("ожидание", night)
+    for name, work in (("запись", record), ("короткие", many), ("ожидание", night)):
+        if name in wanted:
+            stage(name, work)
     faults = [(e["t"], e["ev"], e["d"]) for e in log.read() if e["lvl"] == "error"]
     say(not faults, f"ошибок в журнале {len(faults)}: {faults[:3]}")
     reco.quit()

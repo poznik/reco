@@ -181,11 +181,6 @@ impl Endpoint {
         unsafe {
             let state = session.GetState()?;
             let key = take(session.GetSessionInstanceIdentifier()?);
-            // новый сеанс того же процесса получает прежнее имя: подписка на старый его не услышит
-            if self.known.get(&key).is_some_and(|(_, old)| old.GetState().is_ok_and(|s| s == AudioSessionStateExpired))
-            {
-                self.forget(&key, on_state);
-            }
             if state == AudioSessionStateExpired {
                 return Ok(Look::default());
             }
@@ -204,10 +199,22 @@ impl Endpoint {
         }
     }
 
-    fn forget(&mut self, key: &str, on_state: &IAudioSessionEvents) {
-        if let Some((_, old)) = self.known.remove(key) {
-            let _ = unsafe { old.UnregisterAudioSessionNotification(on_state) };
-        }
+    /// Снимает подписку с сеансов, за которыми следить больше незачем.
+    fn forget(&mut self, on_state: &IAudioSessionEvents, extra: impl Fn(u32, &IAudioSessionControl2) -> bool) {
+        self.known.retain(|_, (pid, session)| {
+            let extra = extra(*pid, session);
+            if extra {
+                let _ = unsafe { session.UnregisterAudioSessionNotification(on_state) };
+            }
+            !extra
+        });
+    }
+
+    /// Забывает закончившиеся сеансы. Сеанс закрытой программы Windows из списка просто убирает, и без
+    /// этого каждый созвон оставлял 5–8 КБ. А новый сеанс той же программы получает прежнее имя,
+    /// и подписка на старый его не услышит.
+    fn forget_ended(&mut self, on_state: &IAudioSessionEvents) {
+        self.forget(on_state, |_, s| unsafe { s.GetState() }.is_ok_and(|s| s == AudioSessionStateExpired));
     }
 }
 
@@ -279,6 +286,7 @@ impl SessionWatch {
                     e.insert(Endpoint { manager, known: HashMap::new() })
                 }
             };
+            endpoint.forget_ended(&self.on_state);
             let list = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
             for i in 0..list.GetCount()? {
                 // сбойный сеанс не должен закрыть собой остальные
@@ -418,13 +426,7 @@ impl OutputWatch {
         self.sessions.foreign = seen.0.iter().filter(|o| !o.own).map(|o| o.pid).chain([std::process::id()]).collect();
         let SessionWatch { endpoints, foreign, on_state, .. } = &mut self.sessions;
         for endpoint in endpoints.values_mut() {
-            endpoint.known.retain(|_, (pid, session)| {
-                let ours = !foreign.contains(pid);
-                if !ours {
-                    let _ = unsafe { session.UnregisterAudioSessionNotification(&*on_state) };
-                }
-                ours
-            });
+            endpoint.forget(on_state, |pid, _| foreign.contains(&pid));
         }
     }
 }
@@ -490,5 +492,58 @@ impl OutputMeter {
         let peaks =
             others.map(|o| (unsafe { o.meter.GetPeakValue() }.unwrap_or(0.0), o.exe.as_str(), o.endpoint.as_str()));
         peaks.filter(|(peak, ..)| *peak > 0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::play::Player;
+    use crate::system::Com;
+
+    /// Не проверка, а чужая программа для неё: держит открытый и молчащий вывод, пока не закроют.
+    #[test]
+    #[ignore = "запускает проверка ниже"]
+    fn чужая_программа() {
+        let _com = Com::init().unwrap();
+        let _player = Player::open(&default_output().unwrap(), 0, 48_000).unwrap();
+        sleep(Duration::from_secs(20));
+    }
+
+    fn program() -> Child {
+        let mut own = Command::new(std::env::current_exe().unwrap());
+        own.args(["--exact", "sessions::tests::чужая_программа", "--ignored"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    /// Ждёт, пока осмотр не покажет, что за сеансом процесса следим (`true`) или забыли его (`false`).
+    fn watched(watch: &mut SessionWatch, pid: u32, want: bool) -> bool {
+        (0..100).any(|_| {
+            sleep(Duration::from_millis(50));
+            watch.scan().unwrap();
+            watch.endpoints.values().flat_map(|e| e.known.values()).any(|(p, _)| *p == pid) == want
+        })
+    }
+
+    /// Каждый созвон оставлял 5–8 КБ: сеанс закрытой программы пропадает из списка, а подписка на него жила.
+    #[test]
+    fn сеанс_закрытой_программы_забывается() {
+        let _com = Com::init().unwrap();
+        if default_output().is_err() {
+            return println!("пропущено: нет устройства вывода");
+        }
+        let signal = Arc::new(Signal::new().unwrap());
+        let mut watch = SessionWatch::new(eRender, &signal, &signal).unwrap();
+        for _ in 0..3 {
+            let mut child = program();
+            let seen = watched(&mut watch, child.id(), true);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(seen, "сеанс открытой программы не найден");
+            assert!(watched(&mut watch, child.id(), false), "сеанс закрытой программы не забыт");
+        }
     }
 }

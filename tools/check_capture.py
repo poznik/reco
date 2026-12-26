@@ -236,21 +236,25 @@ def blind():
     return f"пишем устройство целиком с {r['events'][0]['at_ms'] / 1000:.0f}-й секунды, предупреждение есть"
 
 
-def free_output():
-    """Имя вывода, на котором никто не играет."""
-    if named := os.environ.get("RECO_FREE"):
-        return named
+def listed():
+    """Выводы этого ПК: пометка и имя."""
     listing = subprocess.run([BIN / "fake-call.exe", "outputs"], capture_output=True, encoding="utf-8", check=True).stdout
-    return next((name for mark, name in (line.split("\t") for line in listing.splitlines())
-                 if not mark and not (OUTPUT and OUTPUT in name)), None)
+    return [line.split("\t") for line in listing.splitlines()]
+
+
+def is_main(mark, name):
+    return OUTPUT in name if OUTPUT else "+" in mark
+
+
+def free_output():
+    """Имя вывода, на котором никто не играет. Единственный вывод свободным не бывает, даже если назван в RECO_FREE."""
+    named = os.environ.get("RECO_FREE")
+    return next((name for mark, name in listed() if (named in name if named else not mark) and not is_main(mark, name)), None)
 
 
 def main_output():
     """Имя вывода, на котором играют проверки."""
-    if OUTPUT:
-        return OUTPUT
-    listing = subprocess.run([BIN / "fake-call.exe", "outputs"], capture_output=True, encoding="utf-8", check=True).stdout
-    return next(name for mark, name in (line.split("\t") for line in listing.splitlines()) if "+" in mark)
+    return OUTPUT or next(name for mark, name in listed() if is_main(mark, name))
 
 
 def seized():
