@@ -88,7 +88,7 @@ public sealed partial class SettingsPage : IPage
 {
     public static readonly (string Id, string Glyph, string Name)[] Sections =
     [
-        ("apps", Glyph.Pc, "Программы"), ("sound", Glyph.Mic, "Звук"), ("text", Glyph.Text, "Расшифровка и итоги"), ("voices", Glyph.People, "Голоса"),
+        ("apps", Glyph.Pc, "Программы"), ("sound", Glyph.Mic, "Звук"), ("live", Glyph.Talk, "Живой текст"), ("text", Glyph.Text, "Расшифровка и итоги"), ("voices", Glyph.People, "Голоса"),
         ("calendar", Glyph.Calendar, "Календари"), ("keep", Glyph.Disk, "Хранение"), ("hooks", Glyph.Code, "Хуки"),
         ("updates", Glyph.Refresh, "Обновления"),
     ];
@@ -249,6 +249,7 @@ public sealed partial class SettingsPage : IPage
         {
             case "apps": Apps(); break;
             case "sound": Sound(); break;
+            case "live": LiveText(); break;
             case "text": Texts(); Summary(); break;
             case "voices": Voices(); break;
             case "calendar": Calendars(); break;

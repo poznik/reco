@@ -21,10 +21,12 @@ use reco_core::settings::Settings;
 use reco_core::update::Look;
 use reco_engine::Res;
 use reco_engine::autopilot::{self, CallState, Command, Config, Control, State};
+use reco_engine::live::{Desk, Going};
 use reco_engine::processing::{self, News, Order, Queue, What, Work};
 use reco_engine::recorder::Options;
+use reco_win::bubbles;
 use reco_win::registry;
-use reco_win::system::{Com, Local, unix_now};
+use reco_win::system::{Com, Local, unix_ms, unix_now};
 use reco_win::tray::{self, App, Item, Single, Tray};
 use reco_win::widget::Owner;
 
@@ -174,9 +176,18 @@ fn work(args: Args, name: &str) -> Res<()> {
         let control = Control::new(move || poke.poke()).map_err(|_| reco_win::Error::from_thread())?;
         let settings = Arc::new(Mutex::new(settings));
         let queue = Arc::new(Queue::start(settings.clone(), args.home.clone(), move || poke.poke())?);
-        let core = Arc::new(Core { args, settings, control, queue, updates: Updates::default(), poke });
+        let core = Arc::new(Core {
+            live: Desk::new(args.home.clone(), bubbles::nudge),
+            args,
+            settings,
+            control,
+            queue,
+            updates: Updates::default(),
+            poke,
+        });
         let own = Rc::new(Program {
             float: Rc::new(float::Float::new(core.clone())),
+            speech: Rc::new(float::Speech::new(core.clone())),
             core,
             engine_done: Arc::default(),
             recording: Cell::new(false),
@@ -191,7 +202,7 @@ fn work(args: Args, name: &str) -> Res<()> {
     let program = program.expect("программа создана вместе со значком");
     program.begin();
     server::start(program.core.clone());
-    float::refresh(&program.core, &program.float);
+    float::refresh(&program.core, &program.float, &program.speech);
     update::start(program.core.clone());
     if broken.is_some() {
         program.tell(
@@ -259,6 +270,8 @@ struct Program {
     core: Arc<Core>,
     /// Виджет в панели задач.
     float: Rc<dyn Owner>,
+    /// Облачка с живым текстом над ним.
+    speech: Rc<dyn bubbles::Owner>,
     engine: RefCell<Option<JoinHandle<()>>>,
     /// Что очередь обработки знает о записи.
     recording: Cell<bool>,
@@ -580,6 +593,7 @@ impl Program {
         }
         self.pass_events();
         self.queue.quit();
+        self.core.live.close(Duration::from_millis(1_000));
         journal::flush();
     }
 
@@ -727,7 +741,8 @@ impl App for Program {
         }
         self.pass_events();
         tray.refresh();
-        float::refresh(&self.core, &self.float);
+        self.listen();
+        float::refresh(&self.core, &self.float, &self.speech);
         if tray.is_added() && !self.icon_seen.replace(true) {
             journal::info("tray.added", json!({}));
         }
@@ -744,6 +759,21 @@ impl App for Program {
 }
 
 impl Program {
+    /// Живой текст идёт вслед за созвонами и настройкой.
+    fn listen(&self) {
+        let (on, level) = {
+            let settings = guard(&self.settings);
+            (settings.live(), settings.log())
+        };
+        let live = self.control.live();
+        let going = |c: CallState| -> Option<Going> {
+            let (_, live) = live.iter().find(|(id, _)| *id == c.id)?;
+            Some((c.id, live.clone(), unix_ms().saturating_sub(c.started.elapsed().as_millis() as u64)))
+        };
+        let going: Vec<Going> = self.state().calls.into_iter().filter_map(going).collect();
+        self.core.live.sync(on, &going, level);
+    }
+
     /// Новость о встрече. Её тема в журнал не попадает.
     fn news(&self, tray: &Tray, n: News) {
         let shown = if n.folder.is_some() { "" } else { &n.text };

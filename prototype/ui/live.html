@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: живой текст во время созвона</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  body { background: linear-gradient(160deg, #c9dcf2, #9fbfe3 45%, #7ea6d6); }
+  :root[data-theme="dark"] body { background: linear-gradient(160deg, #14233a, #12305a 50%, #0c1f3d); }
+  .screen { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) 48px; overflow: hidden; }
+
+  /* Полоска макета: к программе не относится */
+  .notes { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 8px 12px; background: var(--flyout); border-bottom: 1px solid var(--flyout-stroke); }
+  .notes > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .notes b { font: 600 12px/16px var(--font-small); color: var(--text-2); margin-right: 4px; }
+
+  /* Что открыто на экране под фразами: по нему видно, читаются ли они */
+  .desk { position: relative; min-height: 0; }
+  .under { position: absolute; inset: 12px 12px 8px; border-radius: 8px; overflow: hidden; box-shadow: var(--shadow-flyout); }
+  .under.call { background: #20232b; color: #fff; display: grid; grid-template: minmax(0, 1fr) / 1fr 1fr; gap: 8px; padding: 8px; }
+  .under.call div { border-radius: 6px; background: #343946; display: grid; place-items: center; }
+  .under.call span { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; font: 600 20px/28px var(--font-display); background: #4a5163; }
+  .under.doc { background: #fff; color: #1b1b1b; } .under.code { background: #16181d; color: #c9d1d9; }
+  .under.doc, .under.code { padding: 20px 28px; font: 14px/24px var(--font); } .under.code { font-family: var(--mono); }
+  .under p { max-width: 720px; }
+
+  /* Облачка: мышь проходит насквозь. Подложка от 0 до 100 %, на прозрачной буквы держит обводка */
+  .caps-live { position: absolute; z-index: 30; left: 12px; bottom: 12px; width: min(560px, calc(100% - 24px)); display: grid; gap: 6px; justify-items: start; pointer-events: none; }
+  .cap-line { max-width: 100%; font: 600 var(--cap, 18px)/1.45 var(--font); color: #fff; background: rgb(20 22 27 / var(--plate, .85)); border-radius: 8px; padding: 4px 12px 5px; transition: opacity .5s; animation: rise .18s cubic-bezier(0, 0, 0, 1); }
+  .cap-line.kept { animation: none; } .cap-line.me { color: #9fe0ff; } .cap-line.old { opacity: .88; } .cap-line.gone { opacity: 0; }
+  .caps-live.thin .cap-line { text-shadow: -1px -1px 1px #000, 1px -1px 1px #000, -1px 1px 1px #000, 1px 1px 1px #000, 0 0 3px #000, 0 0 6px #000c; }
+  /* Хвост слова уже занимает место: строка не прыгает, пока слово допечатывается */
+  .cap-line s { text-decoration: none; visibility: hidden; } .cap-line u { text-decoration: none; border-left: 2px solid #fff; margin-right: -2px; }
+
+  /* Окно настроек: раздел «Живой текст», изменения видны сразу */
+  .setwin { position: absolute; z-index: 15; left: 24px; top: 24px; width: min(460px, calc(100% - 48px)); max-height: calc(100% - 176px); display: flex; flex-direction: column; background: var(--layer-solid); border: 1px solid var(--ctl-stroke-b); border-radius: 8px; box-shadow: var(--shadow-dialog); overflow: hidden; }
+  .setwin header { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 16px; flex: none; } .setwin .body { overflow: auto; padding: 0 16px 16px; display: grid; gap: 4px; }
+  .setwin h3 { font: 600 14px/20px var(--font); margin: 8px 0 4px; }
+  .sc { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; padding: 8px 12px; min-height: 48px; } .sc + .sc { border-top: 1px solid var(--divider); }
+  .sc .d { color: var(--text-2); font: 12px/16px var(--font-small); } .sc input[type="range"] { width: 120px; accent-color: var(--accent); } .sc .pc { display: inline-block; width: 44px; text-align: right; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+  /* Панель у значка: та же, что сейчас. Во время созвона место последних встреч занимает текст */
+  .panel { position: absolute; z-index: 20; right: 12px; bottom: 12px; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 16px); display: flex; flex-direction: column; background: var(--flyout); border: 1px solid var(--flyout-stroke); border-radius: 8px; box-shadow: var(--shadow-flyout); overflow: hidden; }
+  .p-head { padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; flex: none; }
+  .p-state { display: flex; align-items: center; gap: 10px; }
+  .big { font: 600 32px/40px var(--font-display); letter-spacing: -.01em; }
+  .p-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .p-acts .full { grid-column: 1 / -1; }
+  .p-foot { display: flex; justify-content: space-between; padding: 6px 8px; border-top: 1px solid var(--divider); background: var(--info-bg); flex: none; } .p-foot .btn { color: var(--text); text-decoration: none; }
+  .sw { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--divider); flex: none; cursor: pointer; }
+  .sw .toggle { margin-left: auto; } .sw .btn { margin: -4px 0; } .sw + .sw { border-top: 0; padding-top: 0; }
+  .feed-box { position: relative; flex: 0 1 236px; min-height: 96px; display: flex; }
+  .feed { flex: 1; overflow: auto; padding: 10px 16px 12px; border-top: 1px solid var(--divider); display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; }
+  .utter .who { font: 600 12px/16px var(--font-small); color: var(--sp-s2); display: flex; gap: 8px; } .utter.me .who { color: var(--sp-me); }
+  .utter .who span { color: var(--text-3); font-weight: 400; }
+  .utter.now p::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 3px; vertical-align: -2px; background: var(--text-2); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .down { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); box-shadow: var(--shadow-flyout); background: var(--flyout); white-space: nowrap; }
+  .recent { padding: 10px 8px 8px; border-top: 1px solid var(--divider); overflow: auto; }
+  .recent h3 { font: 600 12px/16px var(--font-small); color: var(--text-2); padding: 2px 8px 6px; }
+  .recent > div { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px; padding: 6px 8px; }
+
+  /* Панель задач и виджет: как в widget.html */
+  .bar11 { position: relative; z-index: 5; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--mica) 88%, transparent); border-top: 1px solid var(--card-stroke); }
+  .bar11 .app { width: 44px; height: 48px; display: grid; place-items: center; }
+  .right { position: absolute; right: 12px; display: flex; align-items: center; gap: 4px; }
+  .right .clock { text-align: right; font: 12px/16px var(--font-small); padding-left: 4px; }
+  .tray { width: 32px; height: 40px; border: 0; border-radius: 4px; background: none; display: grid; place-items: center; color: var(--text); } .tray:hover, .tray.on { background: var(--selected); }
+  .t { position: absolute; left: 4px; top: 3px; display: flex; align-items: center; height: 40px; max-width: 320px; padding-right: 5px; overflow: hidden; border: 1px solid var(--ctl-stroke-b); border-radius: 20px; background: var(--card); }
+  .t .sign { flex: none; width: 38px; height: 38px; display: grid; place-items: center; } .t.still .sign svg { filter: grayscale(1); opacity: .55; }
+  .t .txt { min-width: 0; padding-right: 8px; } .t .top { display: block; font: 600 13px/18px var(--font); } .t .low { font: 12px/16px var(--font-small); color: var(--text-2); }
+  .t .btn { border-radius: 16px; }
+  @media (max-width: 859px) { .setwin { left: 12px; top: 12px; width: calc(100% - 24px); } .bar11 .app { display: none; } .t { max-width: 240px; } }
+  @media (prefers-reduced-motion: reduce) { .cap-line, .utter.now p::after { animation: none; } }
+</style>
+</head>
+<body>
+<div id="app" style="height:100%"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+/* Разговор вымышлен. Кто: me — микрофон, them — звонок. Имён на лету нет, голоса Reco делит после созвона.
+   Каждая строка — одно предложение: [секунда начала, кто, текст] */
+const TALK = [
+  [0, 'them', 'Давайте по смете, вторая очередь оранжереи.'],
+  [3.2, 'them', 'Отопление выходит на четыреста двадцать тысяч, это с монтажом.'],
+  [8, 'me', 'А досветка туда входит?'],
+  [10.4, 'them', 'Нет, досветка отдельно, ещё сто восемьдесят.'],
+  [14, 'them', 'Её можно перенести на март, до весны хватит старых ламп.'],
+  [19, 'me', 'Тогда давайте перенесём.'],
+  [21, 'me', 'Что с автополивом?'],
+  [23.4, 'them', 'Поставщик обещал ответить в четверг.'],
+  [26.4, 'them', 'Если не успеет, возьмём тот же комплект, что в первой теплице.'],
+  [30, 'me', 'Угу, хорошо.'],
+  [32, 'them', 'Глеб, пришлёшь новую таблицу до пятницы?'],
+  [35.4, 'them', 'Да, пришлю в четверг вечером.'],
+  [39, 'me', 'Отлично, я сверю её с договором.'],
+];
+const WORD = .34, LOOP = 50; /* секунд на слово и на круг */
+const CASES = { talk: 'Идёт разговор', hush: 'Все молчат', paused: 'Пауза', ending: 'Созвон закончился', off: 'Живой текст выключен' };
+const UNDER = { call: 'Созвон', doc: 'Белый документ', code: 'Тёмный код' };
+/* Настройки облачков: значения и подписи. Первое число в SPEED — букв в секунду */
+const OPTS = {
+  show: { type: 'Печатается по буквам', word: 'По словам', full: 'Целыми предложениями' },
+  speed: { 22: 'Спокойно', 38: 'Обычно', 70: 'Быстро' },
+  keep: { 3: '3 секунды', 6: '6 секунд', 10: '10 секунд', 999: 'Пока не вытеснит новое' },
+  count: { 1: 'Одно', 2: 'Два', 3: 'Три', 5: 'Пять' },
+  whose: { them: 'Собеседников', all: 'Всех, и мои тоже' },
+  size: { 15: 'Мелкие', 18: 'Обычные', 22: 'Крупные' },
+};
+const DEF = { show: 'type', speed: 38, keep: 6, count: 3, whose: 'them', size: 18, plate: 85 }, B = { ...DEF };
+const param = (k, set, def) => P.get(k) in set ? P.get(k) : def;
+let now = param('case', CASES, 'talk'), under = param('under', UNDER, 'call');
+B.show = param('show', OPTS.show, 'type');
+let live = now !== 'off', pops = true, openPanel = P.get('panel') !== '0', from = Date.now() - 17000, held = 0, stick = true, top0 = 0;
+const narrow = () => innerWidth < 860;
+let setOpen = P.has('set') ? P.get('set') === '1' : !narrow(); if (setOpen && narrow()) openPanel = false;
+/* Сколько букв каждой фразы уже напечатано */
+const typed = new Map(); let last = performance.now();
+
+const clockT = () => now === 'talk' ? ((Date.now() - from) / 1000) % LOOP : held;
+/* Слова только дописываются: показанное не меняется */
+const said = t => TALK.filter(l => l[0] <= t).map(([a, who, text], i) => { const w = text.split(' '), n = Math.min(w.length, Math.floor((t - a) / WORD) + 1); return { i, a, who, text: w.slice(0, n).join(' '), end: a + w.length * WORD, going: n < w.length }; });
+
+/* Подряд идущие предложения одного человека — одна реплика */
+function rows(t) {
+  const out = []; for (const s of said(t)) { const l = out.at(-1); if (l?.who === s.who) { l.text += ' ' + s.text; l.going = s.going; } else out.push({ ...s }); } return out;
+}
+function tick() {
+  const t = clockT(), feed = $('.feed'), box = $('.caps-live');
+  if (feed) {
+    /* Прокрутку вверх замечаем сами: событие прокрутки приходит позже новых слов */
+    if (feed.scrollTop < top0 - 4) stick = false;
+    const all = rows(t); while (feed.children.length > all.length) feed.lastChild.remove();
+    all.forEach((r, i) => {
+      let e = feed.children[i];
+      if (!e) { feed.insertAdjacentHTML('beforeend', `<div class="utter ${r.who}"><div class="who">${r.who === 'me' ? 'Я' : 'Собеседники'}<span class="num">${clock(12 * 60 + r.a)}</span></div><p></p></div>`); e = feed.lastChild; }
+      const p = $('p', e); if (p.textContent !== r.text) p.textContent = r.text;
+      e.classList.toggle('now', r.going && now === 'talk');
+    });
+    if (stick) feed.scrollTop = feed.scrollHeight; top0 = feed.scrollTop; $('.down').hidden = stick;
+  }
+  if (box) paintBubbles(box, t);
+}
+/* Печать идёт в темпе из настроек, а если слова пришли пачкой, догоняет их за четверть секунды */
+function letters(s, t, dt) {
+  let n = typed.get(s.i) ?? (t - s.a > 1.5 ? s.text.length : 0);
+  n = Math.min(s.text.length, n + Math.max(+B.speed, (s.text.length - n) / .25) * dt); typed.set(s.i, n); return Math.floor(n);
+}
+function paintBubbles(box, t) {
+  const now1 = performance.now(), dt = Math.min(.2, (now1 - last) / 1000); last = now1;
+  const on = ['talk', 'hush'].includes(now) && live && pops;
+  const all = !on ? [] : said(t).filter(s => (B.whose === 'all' || s.who === 'them') && (B.show !== 'full' || !s.going) && t < s.end + +B.keep + .5).slice(-B.count);
+  box.classList.toggle('thin', B.plate < 45); box.style.setProperty('--plate', B.plate / 100); box.style.setProperty('--cap', B.size + 'px');
+  $$('.cap-line', box).forEach(e => { if (!all.some(s => s.i === +e.dataset.i)) e.remove(); });
+  for (const i of typed.keys()) if (!all.some(s => s.i === i)) typed.delete(i);
+  all.forEach((s, k) => {
+    let e = $(`[data-i="${s.i}"]`, box); if (!e) { box.insertAdjacentHTML('beforeend', `<div class="cap-line ${s.who} ${typed.has(s.i) ? 'kept' : ''}" data-i="${s.i}"></div>`); e = box.lastChild; }
+    const n = letters(s, t, dt), type = B.show === 'type', cut = type ? n : s.text.length, tail = s.text.slice(cut).match(/^\S*/)[0];
+    const html = (s.who === 'me' ? 'Я: ' : '') + esc(s.text.slice(0, cut)) + (type && (s.going || cut < s.text.length) ? `<u></u><s>${esc(tail)}</s>` : '');
+    if (e.dataset.h !== html) { e.dataset.h = html; e.innerHTML = html; }
+    e.classList.toggle('old', k < all.length - 1); e.classList.toggle('gone', t > s.end + +B.keep);
+  });
+}
+setInterval(tick, 40);
+
+function setCase(k) {
+  if (k === 'talk') from = Date.now() - 17000; else held = k === 'hush' ? 60 : 42;
+  now = k; live = k !== 'off'; stick = true; S.end = k === 'ending' ? 14 : null;
+}
+const paused = () => now === 'paused', m = byId('m01');
+const sw = (act, on, text, hint, more = '') => `<label class="sw"><span>${text}${hint ? `<br><span class="t-caption c2">${hint}</span>` : ''}</span>${more}<input type="checkbox" class="toggle" data-act="${act}" data-k="${act}" ${on ? 'checked' : ''}></label>`;
+const panel = () => `<section class="panel" aria-label="Панель Reco"><div class="p-head">
+    <div class="p-state"><span class="${paused() || S.end !== null ? 'end-dot' : 'rec-dot'}"></span><span class="big num ${paused() ? '' : 'js-rec'}">${recClock()}</span></div>
+    <div><div class="t-strong clamp1">${esc(topicOf(m))}</div><div class="row-flex c2" style="margin-top:4px;gap:6px">${appIco(m.app)}<span class="clamp1">${APPS[m.app].name}, ${m.people.map(surname).join(', ')}</span></div></div>
+    ${S.end !== null ? endingHtml() : paused() ? '<p class="c2">Пауза, звук не пишется, текст стоит</p>' : `<div style="display:grid;gap:8px">${meters()}</div>`}
+    <div class="p-acts"><button class="btn stop" data-act="stop">${ic('stop', 's14')}Стоп</button><button class="btn" data-act="pause">${paused() ? ic('play', 's14') + 'Продолжить' : ic('pause', 's14') + 'Пауза'}</button><button class="btn subtle full" data-act="tell" data-arg="Спросит подтверждение и удалит запись, как сейчас">Не сохранять эту встречу</button></div></div>
+  ${sw('live', live, 'Живой текст', live ? '' : 'Около 290 МБ памяти, пока идёт созвон')}${live ? sw('pops', pops, 'Облачка над виджетом', '', `<button class="btn subtle icon small" data-act="set" title="Настроить облачка" aria-label="Настроить облачка">${ic('settings', 's14')}</button>`) : ''}
+  ${live ? `<div class="feed-box"><div class="feed" tabindex="0" aria-label="Живой текст"></div><button class="btn small down" data-act="last" hidden>${ic('down', 's12')}К последней фразе</button></div>`
+    : `<div class="recent"><h3>Последние встречи</h3>${S.meetings.filter(x => x.status !== 'rec').slice(0, 3).map(x => `<div><span class="c2 num">${x.start}</span><span class="clamp1">${esc(topicOf(x))}</span></div>`).join('')}</div>`}
+  <div class="p-foot"><a class="btn subtle" href="${page('a.html')}">Все записи</a><a class="btn subtle icon" href="${page('settings.html')}" title="Настройки" aria-label="Настройки">${ic('settings')}</a></div></section>`;
+
+const UNDERS = {
+  call: () => '<div><span>РЗ</span></div><div><span>ГО</span></div>',
+  doc: () => Array.from({ length: 9 }, () => '<p>Вторая очередь оранжереи: отопление, досветка и автополив. Срок работ до 15 апреля, приёмка по акту. Материалы закупает питомник, монтаж ведёт подрядчик.</p>').join(''),
+  code: () => Array.from({ length: 22 }, (_, i) => `<p>let bed_${i + 1} = beds.iter().filter(|b| b.row == ${i + 1}).count();</p>`).join(''),
+};
+const row = (name, ctl, hint = '') => `<div class="sc"><div>${name}${hint ? `<div class="d">${hint}</div>` : ''}</div><div>${ctl}</div></div>`;
+const choose = (k, name, hint) => row(name, `<select class="select" data-b="${k}" data-k="b-${k}" aria-label="${name}">${Object.entries(OPTS[k]).map(([v, t]) => `<option value="${v}" ${String(B[k]) === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`, hint);
+const settings = () => `<section class="setwin" aria-label="Настройки облачков"><header><b class="t-strong">Настройки: живой текст</b><button class="btn subtle icon small" data-act="set" title="Закрыть" aria-label="Закрыть">${ic('x', 's12')}</button></header>
+  <div class="body" data-scroll="set" tabindex="0"><h3>Как ведут себя облачка</h3><div class="card">
+    ${choose('show', 'Текст появляется')}${B.show === 'type' ? choose('speed', 'Скорость печати', 'За быстрой речью печать ускоряется сама') : ''}
+    ${choose('keep', 'Облачко держится', 'После последнего слова')}${choose('count', 'Сколько облачков сразу')}${choose('whose', 'Чьи слова показывать')}</div>
+  <h3>Как выглядят</h3><div class="card">${row('Подложка', `<input type="range" min="0" max="100" step="5" value="${B.plate}" data-b="plate" data-k="b-plate" aria-label="Плотность подложки"><span class="pc num">${B.plate} %</span>`, '0 % — только буквы с обводкой')}${choose('size', 'Буквы')}</div>
+  <div style="margin-top:8px"><button class="btn" data-act="reset" ${Object.keys(DEF).every(k => String(B[k]) === String(DEF[k])) ? 'disabled' : ''}>Вернуть исходные</button></div></div></section>`;
+document.addEventListener('change', ev => { const k = ev.target.dataset.b; if (k) { B[k] = ev.target.value; draw(); } });
+/* Ползунок ведёт подложку на ходу, без перерисовки под рукой */
+document.addEventListener('input', ev => { if (ev.target.dataset.b === 'plate') { B.plate = +ev.target.value; $('.pc', ev.target.parentNode).textContent = B.plate + ' %'; } });
+const seg = (name, set, on, act) => `<div><b>${name}</b>${Object.entries(set).map(([k, t]) => `<button class="btn small ${on === k ? 'accent' : ''}" data-act="${act}" data-arg="${k}">${t}</button>`).join('')}</div>`;
+Object.assign(Acts, {
+  'case': el => { setCase(el.dataset.arg); draw(); },
+  'under': el => { under = el.dataset.arg; draw(); }, 'set': () => { setOpen = !setOpen; if (setOpen && narrow()) openPanel = false; draw(); }, 'reset': () => { Object.assign(B, DEF); draw(); },
+  'live': () => { if (now === 'off') setCase('talk'); else live = !live; draw(); },
+  'pops': () => { pops = !pops; draw(); },
+  'tray': () => { openPanel = !openPanel; if (openPanel && narrow()) setOpen = false; stick = true; draw(); },
+  'pause': () => { const t = clockT(); if (paused()) { now = 'talk'; from = Date.now() - held * 1000; } else { held = t; now = 'paused'; S.end = null; } draw(); },
+  'last': () => { stick = true; tick(); },
+  'tell': el => toast(el.dataset.arg),
+  'stop': () => { setCase('talk'); draw(); toast('Запись закрыта. Точная расшифровка с именами заменит живой текст'); },
+});
+const View = {
+  after: () => {
+    const f = $('.feed'); top0 = 0; tick();
+    f?.addEventListener('scroll', () => { stick = f.scrollHeight - f.scrollTop - f.clientHeight < 24; $('.down').hidden = stick; });
+  },
+  render: () => `<div class="screen"><div class="notes">${seg('Ситуация', CASES, live || now !== 'talk' ? now : 'off', 'case')}${seg('Под облачками', UNDER, under, 'under')}<div><button class="btn small ${setOpen ? 'accent' : ''}" data-act="set" data-k="set">${ic('settings', 's14')}Настройки облачков</button></div></div>
+    <div class="desk"><div class="under ${under}" aria-hidden="true">${UNDERS[under]()}</div><div class="caps-live" aria-hidden="true"></div>${setOpen ? settings() : ''}${openPanel ? panel() : ''}</div>
+    <div class="bar11"><section class="t ${paused() ? 'still' : ''}" aria-label="Запись встречи"><span class="sign">${recoIcon('rec', 22)}</span><span class="txt"><span class="top clamp1">${esc(topicOf(m))}</span><span class="low">${S.end !== null ? 'Созвон закончился' : `${paused() ? 'Пауза, ' : ''}<span class="num ${paused() ? '' : 'js-rec'}">${recClock()}</span>`}</span></span><button class="btn subtle icon small" data-act="pause" title="${paused() ? 'Возобновить' : 'Пауза'}" aria-label="${paused() ? 'Возобновить' : 'Пауза'}">${ic(paused() ? 'play' : 'pause', 's14')}</button></section>
+      ${Object.keys(APPS).slice(0, 5).map(a => `<span class="app">${appIco(a)}</span>`).join('')}
+      <div class="right"><button class="tray ${openPanel ? 'on' : ''}" data-act="tray" title="Панель Reco" aria-label="Панель Reco">${recoIcon('rec', 16)}</button><span class="clock num">15:15<br>23.12.2026</span></div></div></div>`,
+};
+setCase(now); draw();
+</script>
+</body>
+</html>

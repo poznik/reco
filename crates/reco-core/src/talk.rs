@@ -69,7 +69,7 @@ pub fn words<'a>(tokens: impl IntoIterator<Item = (&'a str, i64, i64)>) -> Vec<(
     out
 }
 
-fn ends_sentence(text: &str) -> bool {
+pub(crate) fn ends_sentence(text: &str) -> bool {
     text.ends_with(['.', '?', '!', '…'])
 }
 

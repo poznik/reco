@@ -437,6 +437,24 @@ class Work:
         return [e for e in self.events if e.name == name]
 
 
+def check_speech(events, workers, report):
+    """Живой текст во время созвона. Записи он не касается, поэтому его сбои — не «плохо», если текст вернулся."""
+    for e in events:
+        if e.name == "live.blocked":
+            report.add(ODD, e, f"{e.d['folder']}: живого текста не было, не скачаны модели: {', '.join(e.d['models'])}")
+        elif e.name == "live.failed":
+            after = f"продолжен через {e.d['wait_s']} с" if e.d.get("wait_s") is not None else "до конца созвона не вернулся"
+            report.add(ODD if e.d.get("wait_s") is not None else BAD, e, f"{e.d['folder']}: живой текст прервался, {after}: {e.d['text']}")
+        elif e.name == "live.stopped" and e.d["lost_ms"]:
+            report.add(ODD, e, f"{e.d['folder']}: живой текст не успевал, пропущено {secs(e.d['lost_ms'])} звука")
+        elif e.name == "bubbles.shown" and e.d["frames"] > 50 and e.d["frame_ms"] > 5:
+            report.add(ODD, e, f"облачка рисуются долго: {e.d['frame_ms']} мс на кадр, цель до 5")
+    for e in (e for own in workers for e in own if e.name == "live.summary" and e.d["sound_s"] > 120):
+        share = e.d["cpu_ms"] / e.d["sound_s"] / 10
+        if share > 60 or e.d["peak_mb"] > 350:
+            report.add(ODD, e, f"живой текст занял {share:.0f} % ядра и {e.d['peak_mb']:.0f} МБ, цель до 60 % и 350 МБ")
+
+
 def check_work(work, calls, report):
     for (folder, stage), own in work.steps.items():
         failed = [e for e in own if e.name == "process.failed"]
@@ -564,6 +582,7 @@ def analyze(folder, since, tests=False):
     check_parts(own, report)
     check_updates(own, guards, running, report)
     check_names(own, report)
+    check_speech(own, workers, report)
     work = Work(runs, workers)
     check_work(work, calls, report)
     if folder.exists():

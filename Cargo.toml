@@ -1,9 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["target"]
 
 [workspace.package]
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 publish = false
 
@@ -11,6 +12,10 @@ publish = false
 reco-core = { path = "crates/reco-core" }
 reco-win = { path = "crates/reco-win" }
 reco-engine = { path = "crates/reco-engine" }
+
+# Тот же движок с потоковым распознаванием. Папку готовит tools/build.py
+[patch.crates-io]
+transcribe-cpp-sys = { path = "target/engine/transcribe-cpp-sys-0.6.0" }
 
 [profile.release]
 opt-level = "s"

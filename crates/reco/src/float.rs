@@ -3,21 +3,29 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use reco_core::journal::{self, json};
 use reco_core::library;
+use reco_core::settings;
 use reco_engine::autopilot::{CallState, Command, State};
+use reco_engine::live;
 use reco_engine::recorder::Live;
-use reco_win::tray::Item;
+use reco_win::bubbles::{self, Cost, Line, Look, Show};
+use reco_win::system::unix_ms;
+use reco_win::tray::{self, Item};
 use reco_win::widget::{self, Button, How, Owner, Row, Sign};
 use reco_win::{registry, shell};
 
 use crate::icon::{self, Icon};
-use crate::server::Core;
+use crate::server::{self, Core};
 use crate::{clock, guard, until};
 
 /// С какой тишины в звонке о ней говорить, секунды. Столько же ждёт панель у значка.
 const SILENT_S: u64 = 20;
+
+/// Кнопки идущей записи.
+const TALKS: &[Button] = &[Button::Live, Button::Pause];
 
 pub struct Float {
     core: Arc<Core>,
@@ -38,6 +46,21 @@ impl Float {
         state.calls.into_iter().filter_map(find).collect()
     }
 
+    /// Включает или выключает живой текст. Показать его негде или нечем — открывает панель: там лента
+    /// и скачивание модели.
+    fn talk(&self) {
+        let (on, bubbles) = {
+            let settings = guard(&self.core.settings);
+            (!settings.live(), settings.bubbles().on)
+        };
+        let values = json!({ "live": on });
+        if let Err(e) = values.as_object().map_or(Ok(()), |v| server::change(&self.core, v)) {
+            journal::error("widget.failed", json!({ "text": e }));
+        } else if on && !(bubbles && live::ready(&self.core.args.home)) {
+            self.open(tray::cursor());
+        }
+    }
+
     /// «Контур.Толк» вместо `ktalk.exe`.
     fn app(&self, exe: &str) -> String {
         if self.app.borrow().0 != exe {
@@ -48,7 +71,8 @@ impl Float {
         self.app.borrow().1.clone()
     }
 
-    fn row(&self, call: &CallState, live: &Live, root: &std::path::Path) -> Row {
+    /// `text` — живой текст включён.
+    fn row(&self, call: &CallState, live: &Live, root: &std::path::Path, text: bool) -> Row {
         let time = clock(call.seconds());
         let row = |sign, low: String, short: String, buttons| Row {
             id: call.id,
@@ -59,6 +83,7 @@ impl Float {
             short,
             warn: false,
             buttons,
+            live: text,
         };
         if let Some(c) = call.closing {
             let sign = Sign::End(c.ended, c.closes);
@@ -76,20 +101,21 @@ impl Float {
                 low: self.app(&call.name),
                 short: "Начинаю".into(),
                 warn: false,
-                buttons: &[Button::Skip],
+                buttons: &[Button::Live, Button::Skip],
+                live: text,
             };
         }
         if live.mic_down() {
             let text = "Микрофон не отдаёт звук".into();
-            return Row { warn: true, ..row(Sign::Rec, text, "Нет звука".into(), &[Button::Pause]) };
+            return Row { warn: true, ..row(Sign::Rec, text, "Нет звука".into(), TALKS) };
         }
         match live.silent_s() {
             s if s >= SILENT_S => {
                 let how = if s < 60 { format!("{s} с") } else { clock(s) };
                 let (text, short) = (format!("Звонок молчит {how}"), format!("Молчит {how}"));
-                Row { warn: true, ..row(Sign::Rec, text, short, &[Button::Pause]) }
+                Row { warn: true, ..row(Sign::Rec, text, short, TALKS) }
             }
-            _ => row(Sign::Rec, time.clone(), time, &[Button::Pause]),
+            _ => row(Sign::Rec, time.clone(), time, TALKS),
         }
     }
 }
@@ -105,8 +131,75 @@ fn waiting(state: &State, no_apps: bool) -> String {
     }
 }
 
-/// Показывает, обновляет или убирает виджет.
-pub fn refresh(core: &Core, owner: &Rc<dyn Owner>) {
+/// Облачка с живым текстом над виджетом. Рисует их `reco_win::bubbles`.
+pub struct Speech {
+    core: Arc<Core>,
+}
+
+impl Speech {
+    pub fn new(core: Arc<Core>) -> Self {
+        Self { core }
+    }
+
+    /// Созвоны, которые сейчас говорят: на паузе и после конца облачков нет.
+    fn calls(&self) -> impl Iterator<Item = u32> {
+        let calls = self.core.control.state().calls;
+        calls.into_iter().filter(|c| !c.paused && c.closing.is_none()).map(|c| c.id)
+    }
+
+    fn bubbles(&self) -> settings::Bubbles {
+        guard(&self.core.settings).bubbles()
+    }
+}
+
+impl bubbles::Owner for Speech {
+    fn look(&self) -> Option<Look> {
+        let b = {
+            let settings = guard(&self.core.settings);
+            Some(settings.bubbles()).filter(|b| settings.live() && b.on)?
+        };
+        self.calls().next()?;
+        Some(Look {
+            show: match b.show {
+                settings::Show::Type => Show::Type,
+                settings::Show::Word => Show::Word,
+                settings::Show::Full => Show::Full,
+            },
+            speed: b.speed,
+            keep: (b.keep > 0).then(|| Duration::from_secs(b.keep.into())),
+            count: b.count as usize,
+            size: b.size,
+            plate: b.plate,
+        })
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let (b, now) = (self.bubbles(), unix_ms());
+        let count = b.count as usize;
+        let mut all: Vec<(u64, Line)> = Vec::new();
+        for id in self.calls() {
+            all.extend(self.core.live.latest(id, count, b.mine).into_iter().map(|p| {
+                let (over, quiet) = (p.is_over(now), Duration::from_millis(now.saturating_sub(p.last)));
+                (p.at, Line { key: (id, p.id), me: p.me, text: p.text, over, quiet })
+            }));
+        }
+        all.sort_by_key(|(at, _)| *at);
+        let extra = all.len().saturating_sub(count);
+        all.drain(extra..).map(|(_, line)| line).collect()
+    }
+
+    fn shown(&self, on: bool, cost: Cost) {
+        let mean = if cost.frames > 0 { cost.ms / cost.frames as f32 } else { 0.0 };
+        let round = |ms: f32| (f64::from(ms) * 100.0).round() / 100.0;
+        journal::info(
+            "bubbles.shown",
+            json!({ "on": on, "phrases": cost.lines, "frames": cost.frames, "frame_ms": round(mean), "worst_ms": round(cost.worst_ms) }),
+        );
+    }
+}
+
+/// Показывает, обновляет или убирает виджет и облачка над ним.
+pub fn refresh(core: &Core, owner: &Rc<dyn Owner>, speech: &Rc<dyn bubbles::Owner>) {
     // проверки держат его за краем экрана. `RECO_WIDGET`: `screen` показывает, `above` ставит над панелью задач,
     // `seen` разрешает снимать, `dark` красит в тёмные цвета, `room=150` оставляет столько места
     let how = std::env::var("RECO_WIDGET").unwrap_or_default();
@@ -122,20 +215,23 @@ pub fn refresh(core: &Core, owner: &Rc<dyn Owner>) {
     if let Err(e) = widget::refresh(owner, how) {
         journal::error("widget.failed", json!({ "text": e.to_string() }));
     }
+    if let Err(e) = bubbles::refresh(speech, how) {
+        journal::error("bubbles.failed", json!({ "text": e.to_string() }));
+    }
 }
 
 impl Owner for Float {
     fn rows(&self) -> Vec<Row> {
-        let (on, root, no_apps) = {
+        let (on, root, no_apps, text) = {
             let settings = guard(&self.core.settings);
-            (settings.widget(), settings.meetings(), settings.apps().is_empty())
+            (settings.widget(), settings.meetings(), settings.apps().is_empty(), settings.live())
         };
         if !on {
             return Vec::new();
         }
         let state = self.core.control.state();
         let hint = waiting(&state, no_apps);
-        let rows: Vec<Row> = self.calls(state).iter().map(|(c, l)| self.row(c, l, &root)).collect();
+        let rows: Vec<Row> = self.calls(state).iter().map(|(c, l)| self.row(c, l, &root, text)).collect();
         if !rows.is_empty() {
             return rows;
         }
@@ -148,6 +244,7 @@ impl Owner for Float {
             short: String::new(),
             warn: false,
             buttons: &[],
+            live: text,
         }]
     }
 
@@ -174,24 +271,29 @@ impl Owner for Float {
             Button::Resume => Command::Pause(id, false),
             Button::Stop | Button::Close => Command::Stop(id),
             Button::Skip => Command::Discard(id),
+            Button::Live => return self.talk(),
         });
     }
 
     fn menu(&self, id: u32) -> Vec<Item> {
         let calls = self.core.control.state().calls;
         let Some(call) = calls.iter().find(|c| c.id == id) else { return Vec::new() };
-        let all = if call.starting().is_some() && !call.paused && call.closing.is_none() {
+        let mut all = if call.starting().is_some() && !call.paused && call.closing.is_none() {
             vec![("Не записывать этот созвон", Button::Skip)]
         } else if call.paused {
             vec![("Возобновить", Button::Resume), ("Остановить запись", Button::Stop)]
         } else {
             vec![("Пауза", Button::Pause), ("Остановить запись", Button::Stop)]
         };
+        if call.closing.is_none() {
+            all.push(("Живой текст", Button::Live));
+        }
+        let live = guard(&self.core.settings).live();
         self.picks.replace(all.iter().map(|(_, b)| (id, *b)).collect());
-        let item = |(n, (text, _)): (usize, &(&str, Button))| Item::Pick {
+        let item = |(n, (text, button)): (usize, &(&str, Button))| Item::Pick {
             id: n as u32 + 1,
             text: (*text).into(),
-            checked: false,
+            checked: live && *button == Button::Live,
         };
         all.iter().enumerate().map(item).collect()
     }

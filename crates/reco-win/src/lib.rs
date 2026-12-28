@@ -1,5 +1,6 @@
 //! Windows: кто держит микрофон и захват звука.
 
+pub mod bubbles;
 pub mod capture;
 pub mod child;
 pub mod pipe;

@@ -384,7 +384,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "reco"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "reco-core",
  "reco-engine",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "reco-core"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ogg",
  "opusic-sys",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "reco-engine"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "reco-core",
  "reco-win",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "reco-ffi"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "reco-core",
  "reco-win",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "reco-probe"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "reco-core",
  "reco-engine",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "reco-win"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "windows",
  "windows-core",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "reco-worker"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "reco-core",
  "reco-win",
@@ -678,8 +678,6 @@ dependencies = [
 [[package]]
 name = "transcribe-cpp-sys"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
 dependencies = [
  "cmake",
  "serde_json",

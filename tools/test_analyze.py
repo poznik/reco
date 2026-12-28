@@ -273,6 +273,15 @@ class Rules(unittest.TestCase):
         self.one(self.found((1, "meeting.split", split), (5, "meeting.merged", auto)), "разделили вручную")
         self.one(self.found((1, "meeting.swap_failed", {"why": "split", "folder": "a", "text": "диск полон"}, "r-999999", "error")), "СБОЙ встреча не разделилась")
 
+    def test_живой_текст(self):
+        stop = {"folder": "a", "why": "call-ended", "seconds": 60, "words": 9, "phrases": 2, "restarts": 0, "lost_ms": 0}
+        fail = lambda wait: (2, "live.failed", {"folder": "a", "text": "оборвался", "wait_s": wait})
+        self.assertEqual(self.found((1, "live.started", {"folder": "a"}), (9, "live.stopped", stop)), [])
+        self.one(self.found(fail(2), (9, "live.stopped", stop)), "СТРАННО a: живой текст прервался, продолжен через 2 с")
+        self.one(self.found(fail(None), (9, "live.stopped", stop)), "СБОЙ a: живой текст прервался, до конца созвона не вернулся")
+        self.one(self.found((9, "live.stopped", {**stop, "lost_ms": 4000})), "пропущено 4.0 с")
+        self.one(self.found((1, "live.blocked", {"folder": "a", "why": "no-models", "models": ["gigaam-v4"]})), "не скачаны модели: gigaam-v4")
+
 
 if __name__ == "__main__":
     unittest.main()

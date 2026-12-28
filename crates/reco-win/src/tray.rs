@@ -299,6 +299,13 @@ impl Tray {
     }
 }
 
+/// Где сейчас курсор.
+pub fn cursor() -> (i32, i32) {
+    let mut at = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut at) };
+    (at.x, at.y)
+}
+
 /// Показывает меню у курсора и ждёт выбора. `way` — вверх от курсора или вниз.
 pub(crate) fn popup(owner: HWND, items: &[Item], way: TRACK_POPUP_MENU_FLAGS) -> Option<u32> {
     let mut at = POINT::default();

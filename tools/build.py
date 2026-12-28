@@ -3,17 +3,26 @@
     python tools/build.py [ПАРАМЕТРЫ CARGO]     без параметров — build --release
     python tools/build.py window                окно: target/release/ui, нужен .NET SDK 10
 
-Нужна для первой сборки: движок расшифровки собирается из исходников C++. Дальше он уже
-готов, и обычный `cargo` работает сам, пока не сменится версия движка или его настройки.
+Нужна для первой сборки: движок расшифровки собирается из исходников C++, перед этим на них
+накладывается заплатка `tools/engine/streaming.patch`. Дальше он уже готов, и обычный `cargo`
+работает сам, пока не сменится версия движка, заплатка или настройки.
 """
+import hashlib
+import io
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
+import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# Движок: пакет с crates.io и его контрольная сумма. Cargo.toml берёт его уже с заплаткой, из target/engine.
+CRATE = "transcribe-cpp-sys-0.6.0"
+CRATE_SHA = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+PATCH = ROOT / "tools/engine/streaming.patch"
 VSWHERE = pathlib.Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio/Installer/vswhere.exe"
 
 
@@ -30,7 +39,38 @@ def visual_studio():
     return pathlib.Path(found) if found else None
 
 
+def crate():
+    """Пакет движка: тот, что уже скачал cargo, а если его нет — с crates.io."""
+    cargo = pathlib.Path(os.environ.get("CARGO_HOME", pathlib.Path.home() / ".cargo"))
+    for path in cargo.glob(f"registry/cache/*/{CRATE}.crate"):
+        if hashlib.sha256(data := path.read_bytes()).hexdigest() == CRATE_SHA:
+            return data
+    url = f"https://static.crates.io/crates/{CRATE.rsplit('-', 1)[0]}/{CRATE}.crate"
+    with urllib.request.urlopen(url, timeout=120) as answer:
+        data = answer.read()
+    if hashlib.sha256(data).hexdigest() != CRATE_SHA:
+        sys.exit(f"{CRATE}: контрольная сумма не сошлась")
+    return data
+
+
+def engine():
+    """Исходники движка с заплаткой. Готовые не трогает: иначе он каждый раз собирался бы заново."""
+    folder = ROOT / "target/engine" / CRATE
+    stamp = folder / ".patched"
+    want = hashlib.sha256(CRATE_SHA.encode() + PATCH.read_bytes()).hexdigest()
+    if stamp.exists() and stamp.read_text() == want:
+        return
+    shutil.rmtree(folder, ignore_errors=True)
+    with tarfile.open(fileobj=io.BytesIO(crate())) as archive:
+        archive.extractall(folder.parent, filter="data")
+    # папка лежит внутри репозитория Reco, а заплатка не про него
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(folder.parent)}
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", str(PATCH)], cwd=folder, env=env, check=True)
+    stamp.write_text(want)
+
+
 def environment():
+    engine()
     env = dict(os.environ)
     studio = visual_studio()
     tools = studio / "Common7/IDE/CommonExtensions/Microsoft/CMake" if studio else None

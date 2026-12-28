@@ -23,6 +23,7 @@ public sealed partial class TrayPanel : Window
     private uint? dropping;
     private long hidden;
     private List<Card> recent = [];
+    private Feed? feed;
 
     public bool Open { get; private set; }
 
@@ -50,6 +51,7 @@ public sealed partial class TrayPanel : Window
         root.ActualThemeChanged += (_, _) => Hub.Safely("тема", () =>
         {
             Paint.Follow(root.ActualTheme);
+            feed = null;
             Draw(always: true);
         });
         Activated += (_, e) =>
@@ -92,7 +94,7 @@ public sealed partial class TrayPanel : Window
             return;
         }
 
-        (point, Open, dropping) = (at, true, null);
+        (point, Open, dropping, feed) = (at, true, null, null);
         Hub.Lively(true);
         Draw(always: true);
         Reload();
@@ -185,7 +187,7 @@ public sealed partial class TrayPanel : Window
     {
         var calls = string.Join(';', Hub.State.List("calls").Select(c => $"{c.Num("id")} {c.Is("paused")} {Closing.On(c) || c.Num("silent") >= 20} {Closing.On(c)} {c.Is("blind")} {c.Is("mic_down")} {c.Str("folder")}"));
         var work = Hub.Work;
-        return $"{Hub.Alive}|{calls}|{Hub.Work?["fetch"].Is("waiting")}|{Hub.State.Str("problem")}|{Hub.State?["quiet_until"]}|{Hub.State.Num("apps")}|{Hub.Now.Str("folder")} {Hub.Now.Str("what")}|{work?["stuck"]?.ToJsonString()}|{work.Num("lacking_mb") > 0} {work.Num("texts") > 0}|{work?["fetch"].List("ids").Count()}|{dropping}|{Updates.Shape}|{string.Join(',', recent.Select(r => (int)r.Look))}";
+        return $"{Hub.Alive}|{calls}|{Hub.Work?["fetch"].Is("waiting")}|{Hub.State.Str("problem")}|{Hub.State?["quiet_until"]}|{Hub.State.Num("apps")}|{Hub.Now.Str("folder")} {Hub.Now.Str("what")}|{work?["stuck"]?.ToJsonString()}|{work.Num("lacking_mb") > 0} {work.Num("texts") > 0}|{work?["fetch"].List("ids").Count()}|{dropping}|{Hub.Settings.Is("live")} {Hub.Settings.Is("bubbles")} {Hub.State?["live_lacks"].Num("mb") > 0}|{Updates.Shape}|{string.Join(',', recent.Select(r => (int)r.Look))}";
     }
 
     private void Draw(bool always)
@@ -212,6 +214,8 @@ public sealed partial class TrayPanel : Window
             {
                 Call(call, n > 0, calls.Count);
             }
+
+            Speech(calls);
         }
         else if (Hub.State?["quiet_until"] is JsonValue until)
         {
@@ -241,7 +245,8 @@ public sealed partial class TrayPanel : Window
             Idle();
         }
 
-        var rest = recent.Where(c => !c.Recording && !skip.Contains(c.Id)).Take(calls.Count > 1 ? 0 : 3).ToList();
+        var reading = calls.Count > 0 && Hub.Settings.Is("live");
+        var rest = recent.Where(c => !c.Recording && !skip.Contains(c.Id)).Take(calls.Count > 1 || reading ? 0 : 3).ToList();
         if (rest.Count > 0)
         {
             body.Children.Add(Recent(rest));
@@ -347,6 +352,42 @@ public sealed partial class TrayPanel : Window
         }
 
         Part(head, topic, meters, warn, Ui.Column(8, Pair(stop, pause), drop));
+    }
+
+    /// <summary>Живой текст: выключатели и лента созвона, который сейчас говорит.</summary>
+    private void Speech(List<JsonNode> calls)
+    {
+        var on = Hub.Settings.Is("live");
+        Grid Switch(string key, string name, string? about, UIElement? more = null)
+        {
+            var words = Ui.Column(0, Ui.Text(name, wrap: false), about is null ? null : Ui.Text(about, 12, "text2"));
+            words.VerticalAlignment = VerticalAlignment.Center;
+            var row = Ui.Columns(8, "* auto auto", words, more, Ui.Switch(name, Hub.Settings.Is(key), v => Do(() => Hub.Set((key, v)))));
+            row.MinHeight = 36;
+            return row;
+        }
+
+        var gear = Ui.Tool(Glyph.Settings, "Настроить облачка", () => App.One.ShowMain().ShowSettings("live"), 28, 14).With(b => b.VerticalAlignment = VerticalAlignment.Center);
+        var lacks = on ? SettingsPage.LiveModel(() => Draw(always: true)) : null;
+        var part = Ui.Column(0, Switch("live", "Живой текст", on ? null : "Около 290 МБ памяти, пока идёт созвон"),
+            on && lacks is null ? Switch("bubbles", "Облачка над виджетом", null, gear) : null, lacks);
+        (part.Padding, part.BorderBrush, part.BorderThickness) = (new Thickness(16, 6, 16, lacks is null ? 6 : 14), Paint.Of("divider"), new Thickness(0, 1, 0, 0));
+        body.Children.Add(part);
+        if (!on || lacks is not null)
+        {
+            feed = null;
+            return;
+        }
+
+        var call = calls.Find(c => !c.Is("paused") && !Closing.On(c)) ?? calls[0];
+        var (id, folder) = ((uint)call.Num("id"), call.Str("folder"));
+        if (feed is null || feed.Call != id || feed.Folder != folder)
+        {
+            feed = new Feed(id, folder);
+        }
+
+        body.Children.Add(feed.View);
+        live.Add(feed.Ask);
     }
 
     private static Grid Quiet_(string glyph, string name, string text, Action<TextBlock>? live = null)

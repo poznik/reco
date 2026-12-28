@@ -26,7 +26,7 @@ WORDS = "слова"
 MEANT = {
     "stall": {HOLES}, "kill": {CALLS}, "seized": {HOLES}, "starved": {HOLES}, "busy": {HOLES},
     "fail": {ERRORS, CALLS, HOLES}, "spoiled": {LEFT, ERRORS, CALLS}, "dozed": {HOLES}, "crowded": {HOLES},
-    "disk": {ERRORS, CALLS, HOLES}, "lost": {ERRORS, CALLS, HOLES}, "closed": {ERRORS}, "absent": {ERRORS}, **{f"dead{n}": {CALLS, HOLES} for n in range(100)},
+    "disk": {ERRORS, CALLS, HOLES}, "lost": {ERRORS, CALLS, HOLES}, "closed": {ERRORS}, "speech-kill": {ERRORS}, "absent": {ERRORS}, **{f"dead{n}": {CALLS, HOLES} for n in range(100)},
 }
 # столько тишины посреди записи бывает законно: программа делает паузы между звуками
 START_MS = 700

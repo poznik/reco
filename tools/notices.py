@@ -36,7 +36,7 @@ def crates():
     meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"],
                                      cwd=ROOT, capture_output=True, check=True).stdout)
     groups = {}
-    for package in sorted((p for p in meta["packages"] if p["source"]), key=lambda p: p["name"]):
+    for package in sorted((p for p in meta["packages"] if p["source"] or p["name"] == "transcribe-cpp-sys"), key=lambda p: p["name"]):
         folder = pathlib.Path(package["manifest_path"]).parent
         files = [p for p in sorted(folder.iterdir()) if p.is_file() and re.match(r"licen[sc]e|copying|notice|third-party-lic", p.name, re.I)]
         # из двух лицензий на выбор берётся MIT, особые условия вроде Unicode остаются

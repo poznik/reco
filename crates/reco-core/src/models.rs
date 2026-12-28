@@ -123,6 +123,14 @@ pub fn all() -> impl Iterator<Item = &'static Model> {
     TEXT.iter().chain([&SPEECH, &VOICES, &PEOPLE])
 }
 
+/// Модель живого текста: только она умеет слушать на ходу.
+pub static LIVE: &Model = &TEXT[0];
+
+/// Чего не хватает для живого текста.
+pub fn missing_live(dir: &Path) -> Vec<&'static Model> {
+    [&SPEECH, LIVE].into_iter().filter(|m| !m.is_ready(dir)).collect()
+}
+
 /// Модель текста по имени из настроек. Незнакомое имя — модель по умолчанию.
 pub fn text(id: &str) -> &'static Model {
     TEXT.iter().find(|m| m.id == id).unwrap_or(&TEXT[0])

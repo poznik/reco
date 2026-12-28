@@ -2,6 +2,7 @@
 
 pub mod autopilot;
 pub mod import;
+pub mod live;
 mod naming;
 pub mod parts;
 pub mod processing;

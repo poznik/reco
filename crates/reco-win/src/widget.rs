@@ -92,6 +92,8 @@ pub enum Button {
     Close,
     /// Не записывать этот созвон.
     Skip,
+    /// Включить или выключить живой текст.
+    Live,
 }
 
 impl Button {
@@ -101,11 +103,15 @@ impl Button {
             Self::Resume => 0xF5B0,
             Self::Stop | Self::Close => 0xEE95,
             Self::Skip => 0xE711,
+            Self::Live => 0xE8BD,
         }
     }
 
-    fn hint(self) -> &'static str {
+    /// `live` — живой текст включён.
+    fn hint(self, live: bool) -> &'static str {
         match self {
+            Self::Live if live => "Выключить живой текст",
+            Self::Live => "Включить живой текст",
             Self::Pause => "Пауза",
             Self::Resume => "Возобновить",
             Self::Stop => "Остановить запись",
@@ -129,12 +135,27 @@ pub struct Row {
     pub short: String,
     pub warn: bool,
     pub buttons: &'static [Button],
+    /// Живой текст включён: его кнопка закрашена.
+    pub live: bool,
 }
 
 impl Row {
     /// Для программ чтения с экрана и для проверок.
     fn caption(&self) -> &str {
         if self.sign == Sign::Wait { &self.low } else { self.name.as_deref().unwrap_or("Без имени") }
+    }
+
+    /// Кнопки, которым хватает места `each`. Время важнее живого текста: он есть и в меню.
+    fn fitting(&self, size: Size, fonts: &Fonts, scale: f32, each: i32) -> Vec<Button> {
+        let px = |v: f32| (v * scale).round() as i32;
+        let need = || self.around(self.buttons.len(), px) + fonts.measure(fonts.small, &self.short);
+        let all = size == Size::Full || need() <= each;
+        self.buttons.iter().copied().filter(|b| all || *b != Button::Live).collect()
+    }
+
+    /// Ширина строки без надписи.
+    fn around(&self, buttons: usize, px: impl Fn(f32) -> i32) -> i32 {
+        px(SIGN + 4.0) + px(12.0) + buttons as i32 * px(BUTTON) + px(6.0)
     }
 }
 
@@ -175,19 +196,19 @@ pub struct How {
 
 /// Где виджету стоять.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Stand {
+pub(crate) struct Stand {
     /// Панель задач, в которой он стоит.
-    bar: Option<HWND>,
-    at: (i32, i32),
+    pub bar: Option<HWND>,
+    pub at: (i32, i32),
     room: i32,
-    scale: f32,
+    pub scale: f32,
     /// Панель задач сейчас спрятана, а с ней и виджет.
-    hidden: bool,
-    away: bool,
+    pub hidden: bool,
+    pub away: bool,
 }
 
 impl Stand {
-    fn find(how: How, count: usize) -> Self {
+    pub(crate) fn find(how: How, count: usize) -> Self {
         unsafe {
             let bar = FindWindowW(w!("Shell_TrayWnd"), None).ok();
             let dpi = bar.map_or_else(|| GetDpiForSystem(), |b| GetDpiForWindow(b)).max(96);
@@ -240,14 +261,14 @@ fn start_button(bar: HWND) -> Option<HWND> {
     unsafe { FindWindowExW(Some(bar), None, w!("Start"), None) }.ok()
 }
 
-fn rect(hwnd: HWND) -> RECT {
+pub(crate) fn rect(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut r) };
     r
 }
 
 /// Экран, на котором окно, а без окна — основной.
-fn monitor(hwnd: HWND) -> MONITORINFO {
+pub(crate) fn monitor(hwnd: HWND) -> MONITORINFO {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mut info) };
     info
@@ -319,6 +340,12 @@ fn current() -> Option<Rc<Widget>> {
     WIDGET.with_borrow(Clone::clone)
 }
 
+/// Верхний край виджета, который стоит над панелью задач.
+pub(crate) fn top() -> Option<i32> {
+    let widget = current()?;
+    widget.stand.get().bar.is_none().then(|| rect(widget.hwnd).top)
+}
+
 /// Показывает, обновляет или убирает виджет.
 pub fn refresh(owner: &Rc<dyn Owner>, how: How) -> Result<()> {
     let rows = owner.rows();
@@ -363,6 +390,8 @@ struct Look {
     faint: Paint,
     hover: Paint,
     ask: Paint,
+    /// Знак на закрашенной кнопке.
+    on: Paint,
     warn: Paint,
     rec: Paint,
     light: bool,
@@ -380,6 +409,7 @@ impl Look {
                 faint: (0x000000, 0.56),
                 hover: (0x000000, 0.04),
                 ask: (0x003e92, 1.0),
+                on: (0xffffff, 1.0),
                 warn: (0x9d5d00, 1.0),
                 rec: (0xc42b1c, 1.0),
                 light,
@@ -393,6 +423,7 @@ impl Look {
                 faint: (0xffffff, 0.612),
                 hover: (0xffffff, 0.06),
                 ask: (0x99ebff, 1.0),
+                on: (0x000000, 1.0),
                 warn: (0xfce100, 1.0),
                 rec: (0xff6b5e, 1.0),
                 light,
@@ -406,7 +437,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// Картинка в памяти, на которой умеет писать GDI.
-struct Canvas {
+pub(crate) struct Canvas {
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -415,7 +446,7 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(size: SIZE) -> Result<Self> {
+    pub(crate) fn new(size: SIZE) -> Result<Self> {
         let head = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size.cx,
@@ -438,8 +469,16 @@ impl Canvas {
         }
     }
 
+    pub(crate) fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    pub(crate) fn size(&self) -> SIZE {
+        self.size
+    }
+
     /// Точки картинки: непрозрачность и цвет, уже умноженный на неё.
-    fn pixels(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels(&mut self) -> &mut [u32] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, (self.size.cx * self.size.cy) as usize) }
     }
 
@@ -634,7 +673,7 @@ impl Drop for Fonts {
     }
 }
 
-fn has_font(name: &str) -> bool {
+pub(crate) fn has_font(name: &str) -> bool {
     std::env::var_os("WINDIR").is_some_and(|w| std::path::Path::new(&w).join("Fonts").join(name).is_file())
 }
 
@@ -836,7 +875,7 @@ impl Widget {
             let mut wide = self.wide.borrow_mut();
             wide.truncate(rows.len());
             for (n, row) in rows.iter().enumerate() {
-                let to = natural(row, size, &fonts, scale).min(px(WIDEST)).min(each).max(high) as f32;
+                let to = natural(row, size, &fonts, scale, each).min(px(WIDEST)).min(each).max(high) as f32;
                 let still = Wide { from: to, to, since: Instant::now() };
                 match wide.get(n).copied() {
                     // вторая запись вырастает из кружка, а самый первый кадр стоит на месте
@@ -860,7 +899,7 @@ impl Widget {
             let area = (left as f32, 0.0, width as f32, high as f32);
             pen.image.shape(area, high as f32 / 2.0, look.back, None);
             pen.image.shape(area, high as f32 / 2.0, look.line, Some(scale.floor().max(1.0)));
-            let found = self.pill(&mut pen, row, (left, width), size, &fonts, &look, scale);
+            let found = self.pill(&mut pen, row, (left, width, each), size, &fonts, &look, scale);
             for (spot, at, hint) in found {
                 hints.push((at, hint));
                 spots.push((spot, at));
@@ -907,7 +946,7 @@ impl Widget {
         &self,
         pen: &mut Pen,
         row: &Row,
-        (left, width): (i32, i32),
+        (left, width, each): (i32, i32, i32),
         size: Size,
         fonts: &Fonts,
         look: &Look,
@@ -955,15 +994,21 @@ impl Widget {
 
         // кнопки прижаты к правому краю. Пока строка растёт, лишние ещё не видны
         let mut right = left + width - px(6.0);
-        for &button in row.buttons.iter().rev() {
+        for button in row.fitting(size, fonts, scale, each).into_iter().rev() {
             let at = RECT { left: right - px(BUTTON), top: px(6.0), right, bottom: px(6.0 + BUTTON) };
             right = at.left;
             if at.left < left + px(SIGN) {
                 continue;
             }
+            let lit = button == Button::Live && row.live;
+            if lit {
+                let side = (at.right - at.left) as f32 - 2.0 * scale;
+                let area = (at.left as f32 + scale, at.top as f32 + scale, side, side);
+                pen.image.shape(area, side / 2.0, look.ask, None);
+            }
             hover(pen, Spot::Button(row.id, button), at, 14.0);
-            pen.glyphs(fonts.icons, &mut [button.glyph()], at, look.text, true);
-            found.push((Spot::Button(row.id, button), at, button.hint().into()));
+            pen.glyphs(fonts.icons, &mut [button.glyph()], at, if lit { look.on } else { look.text }, true);
+            found.push((Spot::Button(row.id, button), at, button.hint(row.live).into()));
         }
 
         // надпись
@@ -1098,7 +1143,7 @@ impl Widget {
 }
 
 /// Ширина, при которой всё помещается целиком.
-fn natural(row: &Row, size: Size, fonts: &Fonts, scale: f32) -> i32 {
+fn natural(row: &Row, size: Size, fonts: &Fonts, scale: f32, each: i32) -> i32 {
     let px = |v: f32| (v * scale).round() as i32;
     if row.sign == Sign::Wait || size == Size::Tiny {
         return px(HIGH);
@@ -1110,11 +1155,11 @@ fn natural(row: &Row, size: Size, fonts: &Fonts, scale: f32) -> i32 {
     } else {
         fonts.measure(fonts.small, &row.short) + pencil
     };
-    px(SIGN + 4.0) + text + px(12.0) + row.buttons.len() as i32 * px(BUTTON) + px(6.0)
+    text + row.around(row.fitting(size, fonts, scale, each).len(), px)
 }
 
 /// Включены ли в Windows эффекты анимации.
-fn moves() -> bool {
+pub(crate) fn moves() -> bool {
     let mut on = windows_core::BOOL(1);
     let into = Some((&raw mut on).cast());
     let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, into, Default::default()) };
@@ -1223,6 +1268,7 @@ mod tests {
                 short: "0:12".into(),
                 warn: false,
                 buttons: if rec { &[Button::Pause, Button::Stop] } else { &[] },
+                live: false,
             }]
         }
         fn sign(&self, _: bool, size: u32, _: bool) -> Vec<u8> {
@@ -1239,6 +1285,27 @@ mod tests {
         fn looked(&self, signs: &[&str], _: &str, _: i32) {
             self.seen.replace(signs.iter().map(|s| (*s).to_owned()).collect());
         }
+    }
+
+    /// В узком виджете время важнее кнопки живого текста, пауза остаётся всегда.
+    #[test]
+    fn в_тесноте_время_важнее_живого_текста() {
+        let row = Row {
+            id: 1,
+            sign: Sign::Rec,
+            name: Some("Планёрка".into()),
+            editable: true,
+            low: "1:02:33".into(),
+            short: "1:02:33".into(),
+            warn: false,
+            buttons: &[Button::Live, Button::Pause],
+            live: true,
+        };
+        let fonts = Fonts::new(1.0);
+        let fits = |each: f32| row.fitting(Size::of(each), &fonts, 1.0, each as i32);
+        assert_eq!(fits(300.0), row.buttons);
+        assert_eq!(fits(190.0), row.buttons);
+        assert_eq!(fits(125.0), [Button::Pause]);
     }
 
     /// Последний кадр движения нарисован всегда, иначе виджет остаётся с прошлыми подсказками и кнопками.

@@ -391,7 +391,7 @@ def journal():
                 "deaf": "о микрофоне узнали только при сверке"}
     size = 0
     for name, text in expected.items():
-        if name == "seized" and not (WORK / name).exists():
+        if name in ("seized", "echo") and not (WORK / name).exists():
             continue  # сценарий пропущен: не нашлось свободного вывода
         runs, _, found, _ = analyze.analyze(WORK / name, since, tests=True)
         # Windows изредка теряет это событие, на запись оно не влияет

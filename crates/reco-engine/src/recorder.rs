@@ -25,6 +25,7 @@ use reco_win::system::{Com, Signal, now, unix_ms, usage};
 use serde_json::{Value, json};
 
 use crate::Res;
+use crate::live::{Feed, Packet};
 use crate::store::{Folder, Length, name_of};
 
 const MS: i64 = TICKS_PER_SEC / 1000;
@@ -132,6 +133,8 @@ struct Shared {
     origin: i64,
     /// Просьба разделить запись.
     split: Mutex<Option<Split>>,
+    /// Кому отдавать звук для живого текста.
+    feed: Mutex<Option<Feed>>,
 }
 
 /// Прежняя встреча кончается в `end`, следующая начинается в `start`, по часам системы.
@@ -172,6 +175,11 @@ impl Live {
 
     pub fn mic_down(&self) -> bool {
         self.shared.mic_down.load(Ordering::Relaxed)
+    }
+
+    /// Отдавать звук для живого текста. `None` — больше не нужно.
+    pub fn hear(&self, feed: Option<Feed>) {
+        *self.shared.feed.lock().expect("живой текст") = feed;
     }
 }
 
@@ -278,6 +286,7 @@ impl Recording {
             levels: Default::default(),
             origin: now(),
             split: Mutex::default(),
+            feed: Mutex::default(),
         });
         let sound = sound.clone();
         let (target, theirs) = (target.clone(), shared.clone());
@@ -592,6 +601,58 @@ impl Capture {
             "failures": self.failures - old.failures,
             "down_ms": (self.down_total - old.down) / MS,
         })
+    }
+}
+
+/// Отдаёт звук для живого текста. Ничего не ждёт: запись важнее.
+#[derive(Default)]
+struct Tap {
+    paused: bool,
+    /// Когда программа последний раз звучала.
+    sounded: i64,
+}
+
+impl Tap {
+    /// Дорожка собеседников на диск идёт с отставанием в две секунды, поэтому звук берём прямо из захвата.
+    fn give(
+        &mut self,
+        shared: &Shared,
+        mic: &[i16],
+        (call, choice, peak): (&Capture, Choice, f32),
+        pauses: &Pauses,
+        paused: bool,
+    ) {
+        let mut place = shared.feed.lock().expect("живой текст");
+        let Some(feed) = &*place else { return };
+        let mut alive = true;
+        if paused {
+            if !std::mem::replace(&mut self.paused, true) {
+                alive = feed.send(Packet::Break);
+            }
+        } else {
+            self.paused = false;
+            let mut theirs = call.buf.clone();
+            let end = call.line.index(call.line.end()).max(0) as u64;
+            pauses.mute(end.saturating_sub(theirs.len() as u64), &mut theirs);
+            let time = now();
+            if peak >= AUDIBLE_PEAK {
+                self.sounded = time;
+            }
+            // на устройстве слышны и чужие программы: берём его, только пока звучит сама программа
+            if choice == Choice::Output && time - self.sounded > STALL {
+                theirs.fill(0);
+            }
+            // после обрыва устройства сюда приходит вся его тишина сразу, хватит и последних секунд
+            let last = |pcm: &[i16]| pcm[pcm.len().saturating_sub(5 * RATE as usize)..].to_vec();
+            for (track, pcm) in [(0, last(mic)), (1, last(&theirs))] {
+                for part in pcm.chunks(RATE as usize) {
+                    alive &= feed.send(Packet::Sound(track, part.to_vec()));
+                }
+            }
+        }
+        if !alive {
+            *place = None;
+        }
     }
 }
 
@@ -967,6 +1028,7 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
 
     let mut part = Part::new(folder, origin);
     let mut follow = Follow::default();
+    let mut tap = Tap::default();
     let per_second = 1000 / options.step_ms;
     let mut steps = 0u32;
     let mut stalled = false;
@@ -1057,6 +1119,8 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
                 part.warnings.push(text);
             }
         }
+        let theirs = if mix.choice() == Choice::App { &program } else { &output };
+        tap.give(shared, &mic.buf, (theirs, mix.choice(), peak), &pauses, paused);
         part.slow.windows(&mut clock);
         ready.clear();
         mix.commit(position, &mut ready);
@@ -1166,6 +1230,7 @@ fn run(folder: Folder, target: &Target, shared: &Shared, sound: &Sound, options:
         }
     }
 
+    *shared.feed.lock().expect("живой текст") = None;
     if mic.asleep {
         let (at, gap) = ((mic.line.end() - part.origin) / MS, (now() - mic.line.end()) / MS);
         journal::warn("call.slept", json!({ "app": name, "at_ms": at, "gap_ms": gap }));

@@ -7,6 +7,7 @@ pub mod files;
 pub mod follow;
 pub mod journal;
 pub mod library;
+pub mod live;
 pub mod models;
 pub mod opus_file;
 pub mod parts;

@@ -10,9 +10,10 @@ use reco_core::settings::Settings;
 use reco_core::stages::{self, MARK, TRACKS, Task};
 use reco_core::{calendar, library, models, people};
 use reco_engine::autopilot::{Command, Control};
+use reco_engine::live::{Desk, Stage};
 use reco_engine::processing::{Order, Queue, What, Work};
 use reco_engine::{import, store, wincal};
-use reco_win::system::{Com, unix_now};
+use reco_win::system::{Com, unix_ms, unix_now};
 use reco_win::tray::Poke;
 use reco_win::{pipe, registry, shell};
 
@@ -25,6 +26,7 @@ pub struct Core {
     pub settings: Arc<Mutex<Settings>>,
     pub control: Arc<Control>,
     pub queue: Arc<Queue>,
+    pub live: Desk,
     pub updates: Updates,
     pub poke: Poke,
 }
@@ -67,7 +69,7 @@ fn talk(core: &Core, mut guest: pipe::Guest) {
     let what = question["do"].as_str().unwrap_or_default();
     let answer = obey(core, what, &question);
     // окно спрашивает состояние несколько раз в секунду, в журнале этому не место
-    if what != "state" {
+    if what != "state" && what != "live" {
         let ms = started.elapsed().as_millis() as u64;
         journal::info("window.asked", json!({ "do": what, "ms": ms, "error": answer.as_ref().err() }));
     }
@@ -93,6 +95,7 @@ fn obey(core: &Core, what: &str, q: &Value) -> Answer {
     let call = || q["id"].as_u64().map(|id| id as u32).ok_or("не указана запись".to_owned());
     match what {
         "state" => Ok(state(core)),
+        "live" => Ok(said(core, call()?, q["from"].as_u64().unwrap_or(0), q["last"].as_u64())),
         "record" => order(Command::Record),
         "stop" => order(Command::Stop(call()?)),
         "pause" => order(Command::Pause(call()?, q["on"].as_bool().unwrap_or(true))),
@@ -199,6 +202,29 @@ fn obey(core: &Core, what: &str, q: &Value) -> Answer {
     }
 }
 
+/// Живой текст созвона с фразы номер `from`. `next` — с какой спросить в следующий раз: раньше неё ничего
+/// уже не изменится. `last` — не больше стольких последних. `s` — секунды от начала записи.
+fn said(core: &Core, id: u32, from: u64, last: Option<u64>) -> Value {
+    let Some((stage, phrases)) = core.live.read(id, from) else { return json!({ "stage": "off" }) };
+    let now = unix_ms();
+    let extra = last.map_or(0, |n| phrases.len().saturating_sub(n as usize));
+    let phrases = &phrases[extra..];
+    let calls = core.control.state().calls;
+    let began = calls.iter().find(|c| c.id == id).map_or(now, |c| now - c.started.elapsed().as_millis() as u64);
+    // точка приходит и к фразе, которая уже считалась законченной
+    let growing = phrases.iter().find(|p| p.last + 5_000 > now).map(|p| p.id);
+    let next = growing.unwrap_or_else(|| phrases.last().map_or(from, |p| p.id));
+    let list: Vec<Value> = phrases
+        .iter()
+        .map(|p| {
+            json!({ "id": p.id, "me": p.me, "s": p.at.saturating_sub(began) / 1000, "text": p.text,
+            "going": !p.is_over(now) })
+        })
+        .collect();
+    json!({ "stage": stage.word(), "why": if let Stage::Failed(why) = &stage { Some(why) } else { None }, "next": next,
+        "phrases": list })
+}
+
 fn state(core: &Core) -> Value {
     let (state, live) = (core.control.state(), core.control.live());
     let calls: Vec<Value> = state
@@ -223,6 +249,7 @@ fn state(core: &Core) -> Value {
     json!({
         "calls": calls, "skipped": state.skipped, "using_mic": state.using_mic, "problem": state.problem,
         "quiet_until": state.quiet_until, "apps": apps, "work": work(&core.queue.work()), "build": reco_engine::BUILD,
+        "live_lacks": reco_engine::live::lacks(&core.args.home),
         "update": core.updates.view(),
     })
 }
@@ -260,24 +287,30 @@ fn set(core: &Core, q: &Value) -> Answer {
         return Err("папку встреч меняет отдельная просьба".into());
     }
     if !values.is_empty() {
-        let keys: Vec<&String> = values.keys().collect();
-        journal::info("settings.changed", json!({ "keys": keys }));
-        let mut settings = guard(&core.settings);
-        settings.change(&values)?;
-        let (apps, sound, rules) = (settings.apps(), settings.sound(), settings.rules());
-        let calendar = settings.calendar();
-        drop(settings);
-        if values.contains_key("apps") {
-            core.control.send(Command::Apps(apps));
-        }
-        core.control.send(Command::Tune(sound, rules, calendar));
-        core.queue.send(Order::Look);
-        if values.keys().any(|k| k.starts_with("update_")) {
-            core.updates.plan();
-        }
-        core.poke.poke();
+        change(core, &values)?;
     }
     Ok(view(core))
+}
+
+/// Меняет настройки и рассказывает об этом всем, кого они касаются.
+pub fn change(core: &Core, values: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let keys: Vec<&String> = values.keys().collect();
+    journal::info("settings.changed", json!({ "keys": keys }));
+    let mut settings = guard(&core.settings);
+    settings.change(values)?;
+    let (apps, sound, rules) = (settings.apps(), settings.sound(), settings.rules());
+    let calendar = settings.calendar();
+    drop(settings);
+    if values.contains_key("apps") {
+        core.control.send(Command::Apps(apps));
+    }
+    core.control.send(Command::Tune(sound, rules, calendar));
+    core.queue.send(Order::Look);
+    if values.keys().any(|k| k.starts_with("update_")) {
+        core.updates.plan();
+    }
+    core.poke.poke();
+    Ok(())
 }
 
 fn root(core: &Core) -> PathBuf {

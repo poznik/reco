@@ -1,4 +1,4 @@
-//! `reco-worker`: обработка одной встречи, скачивание моделей и обновлений.
+//! `reco-worker`: обработка одной встречи, живой текст созвона, скачивание моделей и обновлений.
 //!
 //! Запускает его Reco, задание приходит строкой JSON на стандартный ввод. Ход работы и итог
 //! уходят строками JSON на стандартный вывод, подробности — в общий журнал.
@@ -6,6 +6,7 @@
 mod catalog;
 mod convert;
 mod fetch;
+mod live;
 mod net;
 mod prints;
 mod summary;
@@ -104,6 +105,7 @@ fn work(job: &Value) -> Res<Value> {
             },
             &mut progress,
         ),
+        Some("live") => live::run(&path("models")?),
         Some("prints") => {
             let threads = job["threads"].as_i64().unwrap_or(4).clamp(1, 32) as i32;
             prints::run(&prints::Job { folder: path("folder")?, models: path("models")?, threads }, &mut progress)

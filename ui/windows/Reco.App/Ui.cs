@@ -69,7 +69,7 @@ public static class Glyph
         OpenFolder = "\uE838", Download = "\uE896", Warn = "\uE7BA", Error = "\uE783", Ok = "\uE930", History = "\uE81C", Export = "\uEDE1",
         Add = "\uE710", Headphones = "\uE7F6", Key = "\uE8D7", Pc = "\uE977", Code = "\uE943", Disk = "\uEDA2", Back10 = "\uED3C",
         Swap = "\uE8AB", List = "\uE8FD", Text = "\uE8D2", Wifi = "\uF384", Page = "\uE7C3", Quiet = "\uE708", Pane = "\uE8A0",
-        NoSound = "\uE74F", Cut = "\uE8C6", Merge = "\uEA3C", Info = "\uE946", Import = "\uE8B5";
+        NoSound = "\uE74F", Cut = "\uE8C6", Merge = "\uEA3C", Info = "\uE946", Import = "\uE8B5", Talk = "\uE8BD";
 }
 
 /// <summary>Кирпичики экранов.</summary>

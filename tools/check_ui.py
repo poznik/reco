@@ -24,7 +24,8 @@ from http.server import ThreadingHTTPServer
 
 import analyze
 from check_capture import BIN, WORK, app, call, run
-from check_processing import MODELS, Calendar, Service, models
+import check_speech as speech
+from check_processing import MODELS, Calendar, Service, models, tracks
 from check_tray import Reco, ask, event, looks, named, user32, widget
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -683,6 +684,38 @@ def panel():
     return "таймер и дорожки видны, пауза, стоп и тишина до конца дня работают"
 
 
+def live():
+    """Живой текст в панели: включить посреди созвона, лента, облачка, шестерёнка ведёт в настройки, каждая настройка сохраняется."""
+    exe = app("live")
+    look = lambda n: {"shot": str(SHOTS / f"m-{n}.png")} if SHOTS else {}
+    reco = home("live", apps=[exe.name], dress=lambda reco: models(reco.home))
+    tracks()
+    path, length = speech.speech()
+    talk = call(exe, length + 12, "--voice", path, "--voice-at", int(time.time() * 1000) + 6_000)
+    shot = rehearse(
+        reco, {"until": "Стоп"}, {"until": "Последние встречи", "wait": 300, "read": True, **look("1-выключен")},
+        {"press": "Живой текст", "until": "Собеседники"}, {"gone": "Последние встречи"}, {"wait": 9000, "read": True, "cut": True, **look("2-лента")},
+        {"theme": "dark", "wait": 700, **look("3-тёмная")}, {"press": "Облачка над виджетом", "wait": 500},
+        {"press": "Настроить облачка", "until": "только пока идёт созвон"}, {"wait": 300, **look("4-облачка выключены")},
+        {"press": "Облачка над виджетом", "until": "Как ведут себя облачка"}, {"size": [1240, 900], "theme": "light", "wait": 600, "cut": True, **look("5-настройки")},
+        {"pick": ["Скорость печати", "Быстро"], "wait": 200}, {"pick": ["Облачко держится", "Пока"], "wait": 200}, {"pick": ["Сколько облачков сразу", "Пять"], "wait": 200},
+        {"pick": ["Чьи слова показывать", "Всех"], "wait": 200}, {"pick": ["Буквы", "Крупные"], "wait": 200},
+        {"pick": ["Текст появляется", "Готовым"], "gone": "Скорость печати"}, {"size": [560, 760], "wait": 500, "cut": True, **look("6-узкие")}, first="--panel 1500,1000")
+    want = {"show": "full", "speed": 70, "keep": 0, "count": 5, "whose": "all", "size": 22, "plate": 85}
+    s = reco.settings()
+    assert (s["live"], s["bubbles"], s["bubble_look"]) == (True, True, want), s
+    assert "Около 290 МБ памяти" in words(shot[0]) and "Скажи" not in words(shot[0]), shot[0]["text"]
+    feed = words(shot[1])
+    assert "тест" in feed and "Около 290" not in feed and "Последние встречи" not in feed, feed
+    assert not [c for s in shot for c in s.get("cut", []) if "Собеседник" in c or "облач" in c.lower()], [s.get("cut") for s in shot]
+    rehearse(reco, {"size": [1240, 860], "open": "--settings live", "until": "Вернуть исходные"}, {"press": "Вернуть исходные", "until": "Скорость печати"}, first="--settings")
+    assert reco.settings().get("bubble_look") is None, reco.settings()
+    talk.kill()
+    reco.quit()
+    speech.no_words(reco)
+    return "лента идёт за речью, выключатели и все настройки облачков сохраняются, возврат к исходным работает"
+
+
 def closing(name, first):
     """Созвон закончился: отсчёт идёт на глазах, время записи стоит, в конце запись закрывается сама."""
     exe = app(name)
@@ -860,7 +893,7 @@ def naming():
 CHECKS = {"имя с виджета": naming, "поиск": search, "проигрыватель": play, "настройки": settings, "выбор модели": choosing, "первая настройка": setup, "календари": calendars,
           "из трея": tray, "отсчёт в панели": closing_panel, "отсчёт в окне": closing_window, "ждёт созвона": waiting}
 # меню закрывается, когда вперёд выходит другое окно, а окна проверок делают это сами: эти идут по одному
-MENUS = {"правки": edits, "корзина": trash, "экспорт": export, "голоса": voices, "страница человека": person, "панель": panel, "разделить": split, "объединить": merge}
+MENUS = {"правки": edits, "корзина": trash, "экспорт": export, "голоса": voices, "страница человека": person, "панель": panel, "живой текст": live, "разделить": split, "объединить": merge}
 # память и скорость меряем без соседей
 ALONE = {"одно окно": single}
 
@@ -949,6 +982,7 @@ LOOK = {
         "look-panel", {"wait": 900, "shot": "f1-ждёт"}, {"press": "Не записывать до…", "wait": 300}, {"press": "До конца дня", "wait": 700, "shot": "f3-тишина"},
         first="--panel 1500,1000"),
     "панель записи": look_panel,
+    "живой текст": live,
     "имя с виджета": naming,
 }
 

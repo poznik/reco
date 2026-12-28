@@ -78,6 +78,7 @@ impl Settings {
             "voices": p.voices, "know": p.know, "threads": p.threads, "summary": p.summary, "summary_backup": p.backup,
             "summary_template": p.template, "keep_audio_days": p.keep_days, "hooks": hooks, "hook_seconds": p.hook_seconds,
             "calendar": calendar.on, "calendars": calendar.only, "setup_done": self.setup_done(), "widget": self.widget(),
+            "live": self.live(), "bubbles": self.bubbles().on, "bubble_look": self.bubbles().view(),
             "update_auto": self.updates().auto, "update_every": self.values.get("update_every").unwrap_or(&json!("day")),
         })
     }
@@ -90,6 +91,17 @@ impl Settings {
     /// Показывать ли виджет.
     pub fn widget(&self) -> bool {
         self.values.get("widget").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    /// Показывать ли текст во время созвона.
+    pub fn live(&self) -> bool {
+        self.values.get("live").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// Облачка над виджетом. Чего в файле нет или что в нём не подходит, то берётся из умолчаний.
+    pub fn bubbles(&self) -> Bubbles {
+        let on = self.values.get("bubbles").and_then(Value::as_bool).unwrap_or(true);
+        Bubbles { on, ..self.values.get("bubble_look").map_or_else(Bubbles::default, Bubbles::read) }
     }
 
     pub fn sound(&self) -> Sound {
@@ -230,7 +242,11 @@ fn check(key: &str, v: &Value) -> Result<(), &'static str> {
         "min_seconds" => whole(0, 3_600),
         "threads" => whole(1, 32),
         "keep_audio_days" => v.is_null() || whole(0, 3_650),
-        "process" | "voices" | "know" | "calendar" | "setup_done" | "update_auto" | "widget" => v.is_boolean(),
+        "process" | "voices" | "know" | "calendar" | "setup_done" | "update_auto" | "widget" | "live" | "bubbles" => {
+            v.is_boolean()
+        }
+        // `null` возвращает исходный вид
+        "bubble_look" => v.is_null() || v.as_object().is_some_and(|o| o.iter().all(|(k, v)| Bubbles::fits(k, v))),
         "update_every" => v.as_str().is_some_and(|s| Every::of(s).is_some()),
         "mic" | "user_name" | "summary_template" => v.is_null() || v.is_string(),
         "capture" => v == "app" || v == "all",
@@ -248,6 +264,86 @@ fn check(key: &str, v: &Value) -> Result<(), &'static str> {
 pub struct Hook {
     pub event: String,
     pub run: String,
+}
+
+/// Как в облачке появляется текст.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// По буквам, как печатает человек.
+    Type,
+    Word,
+    /// Когда предложение закончено.
+    Full,
+}
+
+/// Облачка с живым текстом над виджетом.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bubbles {
+    pub on: bool,
+    pub show: Show,
+    /// Букв в секунду.
+    pub speed: u32,
+    /// Сколько секунд облачко держится после последнего слова. 0 — пока не вытеснит новое.
+    pub keep: u32,
+    pub count: u32,
+    /// Показывать и мои слова.
+    pub mine: bool,
+    /// Размер букв, точки при масштабе 100 %.
+    pub size: u32,
+    /// Плотность подложки, проценты.
+    pub plate: u32,
+}
+
+impl Default for Bubbles {
+    fn default() -> Self {
+        Self { on: true, show: Show::Type, speed: 38, keep: 6, count: 3, mine: false, size: 18, plate: 85 }
+    }
+}
+
+impl Bubbles {
+    fn fits(key: &str, v: &Value) -> bool {
+        let one = |list: &[u64]| v.as_u64().is_some_and(|n| list.contains(&n));
+        match key {
+            "show" => v == "type" || v == "word" || v == "full",
+            "speed" => one(&[22, 38, 70]),
+            "keep" => one(&[3, 6, 10, 0]),
+            "count" => one(&[1, 2, 3, 5]),
+            "whose" => v == "them" || v == "all",
+            "size" => one(&[15, 18, 22]),
+            "plate" => v.as_u64().is_some_and(|n| n <= 100),
+            _ => false,
+        }
+    }
+
+    fn read(v: &Value) -> Self {
+        let d = Self::default();
+        let good = |key: &str| Some(&v[key]).filter(|v| Self::fits(key, v));
+        let number = |key: &str, own: u32| good(key).and_then(Value::as_u64).map_or(own, |n| n as u32);
+        Self {
+            on: d.on,
+            show: match good("show").and_then(Value::as_str) {
+                Some("word") => Show::Word,
+                Some("full") => Show::Full,
+                _ => Show::Type,
+            },
+            speed: number("speed", d.speed),
+            keep: number("keep", d.keep),
+            count: number("count", d.count),
+            mine: good("whose").is_some_and(|w| w == "all"),
+            size: number("size", d.size),
+            plate: number("plate", d.plate),
+        }
+    }
+
+    fn view(self) -> Value {
+        let show = match self.show {
+            Show::Type => "type",
+            Show::Word => "word",
+            Show::Full => "full",
+        };
+        json!({ "show": show, "speed": self.speed, "keep": self.keep, "count": self.count,
+            "whose": if self.mine { "all" } else { "them" }, "size": self.size, "plate": self.plate })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,6 +379,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("reco-settings-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("settings.json")
+    }
+
+    #[test]
+    fn облачка_читаются_и_проверяются() {
+        let path = temp("bubbles");
+        let _ = std::fs::remove_file(&path);
+        let (mut s, _) = Settings::load(path).unwrap();
+        assert!(!s.live() && s.bubbles() == Bubbles::default());
+        let set = |s: &mut Settings, v: Value| s.change(json!({ "bubble_look": v }).as_object().unwrap());
+        set(&mut s, json!({ "show": "full", "keep": 0, "whose": "all", "plate": 40 })).unwrap();
+        let b = s.bubbles();
+        assert_eq!((b.show, b.keep, b.mine, b.plate, b.size), (Show::Full, 0, true, 40, 18));
+        assert_eq!(Bubbles::read(&s.view()["bubble_look"]), b);
+        for bad in [json!({ "speed": 1 }), json!({ "plate": 101 }), json!({ "цвет": 1 }), json!([])] {
+            assert!(set(&mut s, bad).is_err());
+        }
+        // испорченное руками значение не мешает остальным
+        assert_eq!(
+            Bubbles::read(&json!({ "size": "большие", "count": 5 })),
+            Bubbles { count: 5, ..Bubbles::default() }
+        );
+        set(&mut s, Value::Null).unwrap();
+        assert_eq!(s.bubbles(), Bubbles::default());
     }
 
     #[test]
