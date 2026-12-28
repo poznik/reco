@@ -775,13 +775,26 @@ fn rename(text: &str, old: &str, new: &str) -> String {
     out + rest
 }
 
+/// Голоса собеседников встречи.
+fn voices(segments: &[Segment]) -> BTreeSet<Option<u32>> {
+    segments.iter().filter(|s| !s.me).map(|s| s.voice).collect()
+}
+
+/// Носит ли это имя ещё кто-то во встрече: ты или другой голос. Тогда по тексту итогов не понять, о ком речь.
+fn shared(name: &str, voices: &BTreeSet<Option<u32>>, voice: Option<u32>, names: &Names, many: bool) -> bool {
+    names.me() == name || voices.iter().any(|v| *v != voice && names.them(*v, many) == name)
+}
+
 /// Собеседников назвали, пока готовились итоги: в тексте стоят прежние имена, и [`set_name`] его ещё не видел.
+/// Имя, которое носили двое, меняется в тексте, только если обоих теперь зовут одинаково.
 pub fn renamed(text: &str, segments: &[Segment], before: &Names, after: &Names) -> String {
     let many = talk::many(segments);
-    let voices: BTreeSet<Option<u32>> = segments.iter().filter(|s| !s.me).map(|s| s.voice).collect();
-    voices.into_iter().fold(text.to_owned(), |text, voice| {
+    let voices = voices(segments);
+    voices.iter().fold(text.to_owned(), |text, &voice| {
         let (was, now) = (before.them(voice, many), after.them(voice, many));
-        if was == now { text } else { rename(&text, &was, &now) }
+        let unclear =
+            || before.me() == was || voices.iter().any(|&v| before.them(v, many) == was && after.them(v, many) != now);
+        if was == now || unclear() { text } else { rename(&text, &was, &now) }
     })
 }
 
@@ -868,7 +881,10 @@ pub(crate) fn put_name(folder: &Path, who: &str, name: Option<&str>, auto: bool)
         let id = folder.file_name().unwrap_or_default().to_string_lossy();
         write(folder, "transcript.md", &page(&id, transcript, &segments, &names))?;
         if let Ok(summary) = fs::read_to_string(folder.join("summary.md")) {
-            write(folder, "summary.md", &rename(&summary, &was, &now))?;
+            // имя осталось у другого голоса: в итогах его не трогаем, иначе чужие слова уйдут новому человеку
+            if !shared(&was, &voices(&segments), voice, &names, many) {
+                write(folder, "summary.md", &rename(&summary, &was, &now))?;
+            }
         }
         Ok(())
     })
@@ -1025,6 +1041,37 @@ mod tests {
         let named = names();
         set_name(&r.at(), "1", None).unwrap();
         assert_eq!(renamed(&now, &segments, &named, &names()), ready);
+    }
+
+    #[test]
+    fn имя_двух_голосов_в_итогах_меняется_когда_его_не_осталось() {
+        let r = Room::new("shared");
+        r.talk();
+        let segments = talk::read(&read_json(&r.at().join("transcript.json")).unwrap()).unwrap();
+        let names = || Names::read(&read_json(&r.at().join("speakers.json")).unwrap());
+        let ready = "## Задачи\n- Анна: смета\n";
+        r.put("summary.md", ready);
+        set_name(&r.at(), "1", Some("Анна")).unwrap();
+        set_name(&r.at(), "2", Some("Анна")).unwrap();
+        let both = names();
+        // второй голос по-прежнему Анна: кто из них в итогах, неизвестно
+        set_name(&r.at(), "1", Some("Борис")).unwrap();
+        assert_eq!(r.get("summary.md"), ready);
+        assert!(
+            r.get("transcript.md").contains("**[0:01] Борис:**") && r.get("transcript.md").contains("**[0:02] Анна:**")
+        );
+        assert_eq!(renamed(ready, &segments, &both, &names()), ready);
+        // разошлись оба: по-прежнему неизвестно, кто где
+        set_name(&r.at(), "2", Some("Глеб")).unwrap();
+        assert_eq!(renamed(ready, &segments, &both, &names()), ready);
+        // обе Анны стали Верой
+        set_name(&r.at(), "1", Some("Анна")).unwrap();
+        set_name(&r.at(), "2", Some("Анна")).unwrap();
+        r.put("summary.md", ready);
+        set_name(&r.at(), "1", Some("Вера")).unwrap();
+        set_name(&r.at(), "2", Some("Вера")).unwrap();
+        assert_eq!(r.get("summary.md"), ready.replace("Анна", "Вера"));
+        assert_eq!(renamed(ready, &segments, &both, &names()), ready.replace("Анна", "Вера"));
     }
 
     #[test]

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reco: один человек, два голоса</title>
+<link rel="stylesheet" href="assets/fluent.css">
+<style>
+  #app { height: 100%; display: flex; flex-direction: column; }
+  .strip { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 16px; border-bottom: 1px solid var(--divider); }
+  .strip p { flex: 1 1 260px; color: var(--text-2); text-wrap: pretty; }
+  .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; background: var(--subtle-hover); }
+  .seg button { min-height: 28px; padding: 2px 12px 3px; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--text-2); }
+  .seg button.on { background: var(--card-solid); border-color: var(--card-stroke); color: var(--text); }
+  .text { flex: 1; min-height: 0; overflow: auto; padding: 12px 24px; background: var(--layer); }
+  .line { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; padding: 6px 0; } .line .at { color: var(--text-3); font: 12px/20px var(--font-small); }
+  .player { flex: none; padding: 8px 20px 12px 16px; border-top: 1px solid var(--divider); background: var(--layer); --lane: 19px; --lane-gap: 2px; --lane-names: 232px; }
+  .lane-names > div { gap: 6px; padding-right: 12px; } .lane-names .ic { color: var(--text-3); }
+  .lane-names .sub { padding-left: 24px; color: var(--text-2); }
+  .twist, .lane-more { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; color: var(--text-2); border-radius: 3px; }
+  .twist { padding: 0 4px; font: 12px/16px var(--font-small); } .twist:hover, .lane-more:hover { color: var(--text); background: var(--subtle-hover); }
+  .track i { top: 3px; bottom: 3px; } .track.fold { background: none; }
+  .card-in { width: 300px; max-width: 100%; display: grid; gap: 12px; }
+  .voice { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--divider); } .voice .top { display: flex; justify-content: space-between; } .voice .btn { justify-self: start; }
+  @media (max-width: 859px) { .player { --lane-names: 190px; padding: 8px 12px; } .text { padding: 8px 12px; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="assets/data.js"></script>
+<script src="assets/core.js"></script>
+<script>
+/* Люди вымышлены. Голоса 2 и 5 — один человек: посреди встречи он сменил гарнитуру */
+const WAYS = { now: 'Как сейчас', a: 'А. Одна строка', b: 'Б. Строка раскрывается' };
+const ABOUT = {
+  now: 'Два голоса Тимура стоят двумя строками разного цвета, доли врозь.',
+  a: 'Одна строка, один цвет, общая доля. Голоса видны в карточке имени: там их можно послушать и отделить чужой.',
+  b: 'То же, но «2 голоса» раскрывает отдельные дорожки прямо в списке.',
+};
+const TOTAL = 600, NAMES0 = { me: 'Я', 1: 'Марина Осокина', 2: 'Тимур Бережной', 3: 'Глеб Ольховский', 4: 'Софья Вербина', 5: 'Тимур Бережной' };
+const AUTO = new Set(['4', '5']);
+/* [начало, конец, голос, слова] */
+const TALKS = [
+  [0, 52, 'me', 'Начнём с оранжереи. Что с отоплением?'], [55, 118, '1', 'Смета готова, выходит четыреста двадцать тысяч вместе с монтажом.'],
+  [120, 176, '2', 'Монтаж беру на себя, бригада свободна со вторника.'], [180, 214, '3', 'Тогда досветку сдвигаем на март.'],
+  [216, 262, 'me', 'Согласен. Тимур, тебя плохо слышно.'], [270, 322, '5', 'Сменил гарнитуру, так лучше? Продолжу про монтаж.'],
+  [325, 385, '1', 'Мне нужен договор до пятницы, иначе цена изменится.'], [388, 425, '5', 'Договор пришлю завтра утром.'],
+  [428, 462, '4', 'Я сверю его со сметой.'], [465, 520, 'me', 'Отлично. Остался автополив.'], [523, 562, '1', 'Поставщик ответит в четверг.'], [565, 595, '5', 'Если нет, возьмём прежний комплект.'],
+];
+let way = P.get('v') in WAYS ? P.get('v') : 'a', wide = P.get('open') === '1', names = { ...NAMES0 }, playing = null;
+const lenOf = ids => TALKS.filter(t => ids.includes(t[2])).reduce((x, t) => x + t[1] - t[0], 0);
+const all = lenOf(Object.keys(NAMES0)), pc = ids => `${Math.round(lenOf(ids) / all * 100)} %`;
+/* Голоса одного имени — один человек. Цвет даёт тот голос, что говорил дольше */
+function people() {
+  const ids = ['1', '2', '3', '4', '5'], groups = way === 'now' ? ids.map(i => [i]) : Object.values(Object.groupBy(ids, i => names[i]));
+  return groups.map(g => g.sort((x, y) => lenOf([y]) - lenOf([x]))).sort((x, y) => lenOf(y) - lenOf(x));
+}
+const tone = id => id === 'me' ? 'me' : 's' + people().find(g => g.includes(id))[0];
+const who = id => id === 'me' ? '<span class="t-strong sp-me">Я</span>' : `<button class="who sp-${tone(id)}" data-act="card" data-arg="${id}" title="Исправить имя">${esc(names[id])}</button>`;
+const heard = ids => ids.some(i => AUTO.has(i)) ? `<span class="heard" title="Имя поставлено по голосу">${ic('mic', 's12')}</span>` : '';
+const track = (ids, color) => `<div class="track">${TALKS.filter(t => ids.includes(t[2])).map(t => `<i class="bg-${color}" style="left:${t[0] / TOTAL * 100}%;width:${(t[1] - t[0]) / TOTAL * 100}%" title="${clock(t[0])} ${esc(t[3])}"></i>`).join('')}</div>`;
+
+function render() {
+  const rows = [['<span class="say-gap"></span>' + who('me') + `<span class="pc num">${pc(['me'])}</span>`, track(['me'], 'me')]];
+  for (const g of people()) {
+    const two = g.length > 1, say = `<button class="say" data-act="say" data-arg="${g[0]}" title="Послушать голос" aria-label="Послушать голос: ${esc(names[g[0]])}">${ic(playing === g[0] ? 'stop' : 'play', 's12')}</button>`;
+    const more = two && way === 'b' ? `<button class="twist" data-act="twist" aria-expanded="${wide}">${ic(wide ? 'up' : 'down', 's12')}${g.length} голоса</button>` : '';
+    rows.push([say + who(g[0]) + heard(g) + more + `<span class="pc num">${pc(g)}</span>`, track(g, tone(g[0]))]);
+    if (more && wide) g.forEach((id, n) => rows.push([`<button class="say" data-act="say" data-arg="${id}" title="Послушать голос" aria-label="Послушать голос ${n + 1}">${ic(playing === id ? 'stop' : 'play', 's12')}</button><span>Голос ${n + 1}</span><span class="pc num">${pc([id])}</span>`, track([id], tone(id)), 'sub']));
+  }
+  $('#app').innerHTML = `<div class="strip"><div class="seg">${Object.entries(WAYS).map(([k, t]) => `<button class="${k === way ? 'on' : ''}" data-act="way" data-arg="${k}">${t}</button>`).join('')}</div><p>${ABOUT[way]}</p><button class="btn" data-act="theme">Сменить тему</button></div>
+    <div class="text">${TALKS.map(t => `<div class="line"><span class="at num">${clock(t[0])}</span><div>${who(t[2])}<p>${esc(t[3])}</p></div></div>`).join('')}</div>
+    <footer class="player"><div class="lanes"><div class="lane-names">${rows.map(r => `<div class="${r[2] || ''}">${r[0]}</div>`).join('')}</div><div class="wave">${rows.map(r => r[1]).join('')}</div></div></footer>`;
+}
+function card(id, anchor) {
+  const g = people().find(x => x.includes(id)), many = g.length > 1;
+  const part = (v, n) => `<div class="voice"><div class="top"><span class="t-strong">Голос ${n + 1}</span><span class="c2 num">${pc([v])}</span></div>
+    <div class="say-row"><button class="say" data-act="say" data-arg="${v}" aria-label="Послушать голос ${n + 1}">${ic('play', 's12')}</button><span>«${esc(TALKS.find(t => t[2] === v)[3])}»</span></div>
+    <button class="btn small" data-act="apart" data-arg="${v}">Это другой человек</button></div>`;
+  fly(anchor, `<div class="card-in"><span class="t-strong">Исправить имя</span><input class="input" id="name" value="${esc(names[id])}" aria-label="Имя">
+    <span class="t-caption c2">${many ? 'Имя поменяется у обоих голосов, во всех репликах и в итогах.' : 'Имя поменяется во всех репликах этого голоса.'}</span>
+    <button class="btn accent" data-act="apply" data-arg="${g.join()}">Применить</button>${many ? `<div>${g.map(part).join('')}</div>` : ''}</div>`);
+}
+const DO = {
+  way: a => { way = a; closeFly(); render(); }, theme: () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'),
+  twist: () => { wide = !wide; render(); }, card: (a, e) => card(a, e),
+  say: a => { playing = playing === a ? null : a; if (!flyout) render(); },
+  apply: a => { const n = $('#name').value.trim(); if (n) a.split(',').forEach(i => { names[i] = n; }); closeFly(); render(); },
+  apart: a => { names[a] = 'Собеседник ' + a; AUTO.delete(a); closeFly(); render(); },
+};
+/* Свои нажатия раньше общих из core.js: там кнопки ведут в другие макеты */
+addEventListener('click', ev => { const e = ev.target.closest('[data-act]'); if (e && DO[e.dataset.act]) { ev.stopImmediatePropagation(); DO[e.dataset.act](e.dataset.arg, e); } else if (!ev.target.closest('.flyout')) closeFly(); }, true);
+render();
+if (P.get('card')) card(P.get('card'), $(`.player [data-act="card"][data-arg="${people().find(g => g.includes(P.get('card')))[0]}"]`));
+</script>
+</body>
+</html>

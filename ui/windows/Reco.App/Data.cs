@@ -101,6 +101,21 @@ public sealed class Meeting
         Link = m.Str("link"),
     };
 
+    private Dictionary<string, List<string>>? same;
+
+    /// <summary>Голоса того же человека, самый говорящий первым. Голос без имени — сам по себе.</summary>
+    public List<string> Same(string who) => (same ??= Group()).GetValueOrDefault(who) ?? [who];
+
+    /// <summary>Голос, по которому человека видно в окне: его цвет и строка.</summary>
+    public string Lead(string who) => Same(who)[0];
+
+    private Dictionary<string, List<string>> Group()
+    {
+        var talk = Lines.GroupBy(l => l.Who).ToDictionary(g => g.Key, g => g.Sum(l => l.End - l.Start));
+        var people = Voices.GroupBy(v => v.Name is { } name ? $"имя {name}" : $"голос {v.Id}").Select(g => g.Select(v => v.Id).OrderByDescending(id => talk.GetValueOrDefault(id)).ToList());
+        return people.SelectMany(p => p.Select(id => (id, p))).ToDictionary(x => x.id, x => x.p);
+    }
+
     public string Name(string who) => who == "me" ? Me : Voices.Find(v => v.Id == who)?.Label ?? "Собеседник";
 
     public double Length => Math.Max(1, Math.Max(Card.Seconds, Lines.Count > 0 ? Lines[^1].End : 0));

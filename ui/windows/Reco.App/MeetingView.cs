@@ -701,7 +701,7 @@ public sealed partial class MeetingView
     {
         var name = Data!.Name(who);
         var voice = Data.Voices.Find(v => v.Id == who);
-        label = Ui.Text(name, bold: true, color: Paint.Voice(who), wrap: false).Mark(pen ? "" : query);
+        label = Ui.Text(name, bold: true, color: Paint.Voice(Data.Lead(who)), wrap: false).Mark(pen ? "" : query);
         if (who == "me")
         {
             return label;
@@ -742,6 +742,8 @@ public sealed partial class MeetingView
             var mine = ++shown;
             var data = Data!;
             var voice = data.Voices.Find(v => v.Id == who);
+            // у человека может быть несколько голосов: имя у них общее
+            var voices = data.Same(who);
             var body = Ui.Column(12);
             body.Width = 292;
             var group = who == "them" && !data.Split && Card.People.Count > 1;
@@ -777,7 +779,8 @@ public sealed partial class MeetingView
                 }
             }
 
-            if (Listen(who) is { } listen)
+            player.NewSayers("card");
+            if (voices.Count == 1 && Listen(who) is { } listen)
             {
                 body.Children.Add(listen);
             }
@@ -800,13 +803,14 @@ public sealed partial class MeetingView
             Offer(like is null ? [] : [like]);
             var box = new AutoSuggestBox { Header = offers.Children.Count > 0 ? "Или другое имя" : "Имя", Text = voice?.Name ?? "", PlaceholderText = "Имя и фамилия" };
             var familiar = list.Named.Union(Card.People).Where(p => p != data.Me).ToList();
-            var n = data.Lines.Count(l => l.Who == who);
+            var n = data.Lines.Count(l => voices.Contains(l.Who));
             var note = Ui.Text("", 12, "text2");
             void Note()
             {
                 var old = list.Named.Contains(box.Text.Trim());
                 var knows = who == "them" || !Knows ? "" : old ? " Reco добавит этому человеку ещё один образец голоса." : " Reco запомнит голос и подпишет его в других встречах.";
-                note.Text = $"Имя поменяется во всей встрече: {Say.Count(n, "реплика", "реплики", "реплик")} и итоги.{knows}";
+                var where = voices.Count switch { 1 => "во всей встрече", 2 => "у обоих голосов", _ => "у всех голосов" };
+                note.Text = $"Имя поменяется {where}: {Say.Count(n, "реплика", "реплики", "реплик")} и итоги.{knows}";
             }
 
             Note();
@@ -829,6 +833,11 @@ public sealed partial class MeetingView
             body.Children.Add(box);
             body.Children.Add(note);
             body.Children.Add(Ui.Push("Применить", () => Set(box.Text), look: "accent").With(b => b.HorizontalAlignment = HorizontalAlignment.Stretch));
+            for (var i = 0; voices.Count > 1 && i < voices.Count; i++)
+            {
+                body.Children.Add(Part(voices[i], i + 1, flyout));
+            }
+
             if (voice?.Name is { } known)
             {
                 body.Children.Add(Ui.Push("Все реплики этого человека", () => { flyout.Hide(); list.Only(known); }, Glyph.Search).With(b => b.HorizontalAlignment = HorizontalAlignment.Stretch));

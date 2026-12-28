@@ -178,6 +178,7 @@ def disk(reco, m, name):
 
 def edits():
     """Правки уходят в файлы встречи, «Вернуть» возвращает прежние."""
+    look = lambda n: {"shot": str(SHOTS / f"e-{n}.png")} if SHOTS else {}
     reco = home("edits")
     m = reco.names
     before = {n: disk(reco, "m03", n) for n in ("meta.json", "speakers.json", "summary.md")}
@@ -204,6 +205,23 @@ def edits():
     assert "## Решения\n- Первое\n  - Подпункт\n- Второе\n" in after["summary.md"], after["summary.md"]
     assert before["meta.json"]["reco"]["other_event"] == after["meta.json"]["reco"]["other_event"], "возврат не вернул вторую встречу"
     assert "Собеседник 3" in before["summary.md"] and "Собеседник 3" not in after["summary.md"], "имя не попало в итоги"
+    # одно имя у двух голосов: строка одна, новое имя получают оба
+    rename = lambda old, new, said: ({"press": f"Исправить имя: {old}", "wait": 300}, {"fill": ["имя", new], "wait": 300}, {"press": "Применить", "until": said})
+    rehearse(reco, {"size": [1440, 900], "until": "Сегодня"}, {"open": f"--meeting {m['m03']}", "until": "0:00 из 52:07"},
+             *rename("Лев Гречишников", "Марина Лесная", "теперь Марина Лесная"), {"wait": 300, **look("одна строка")},
+             *rename("Марина Лесная", "Вера Новая", "теперь Вера Новая"))
+    cast = lambda: disk(reco, "m03", "speakers.json")["voices"]
+    assert cast() == {"1": "Вера Новая", "2": "Тимур Бережной", "3": "Вера Новая"}, cast()
+    text = disk(reco, "m03", "summary.md")
+    assert "Вера Новая" in text and "Марина Лесная" not in text, "имя двух голосов не сменилось в итогах"
+    # один из двух голосов оказался другим человеком: кто из них в итогах, неизвестно, и они не меняются
+    apart = ({"press": "Исправить имя: Вера Новая", "until": "Голос 2", "wait": 300, **look("два голоса")},
+             {"press": "Это другой человек: голос 2", "until": "в итогах осталось «Вера Новая»"})
+    page = {"open": f"--meeting {m['m03']}", "until": "0:00 из 52:07"}
+    rehearse(reco, {"size": [1440, 900], "until": "Сегодня"}, page, *apart, {"until": "Собеседник 3"}, {"press": "Вернуть", "gone": "Собеседник 3"})
+    assert list(cast().values()).count("Вера Новая") == 2 and disk(reco, "m03", "summary.md") == text, cast()
+    rehearse(reco, {"size": [1440, 900], "until": "Сегодня"}, page, *apart)
+    assert list(cast().values()).count("Вера Новая") == 1 and len(cast()) == 2 and disk(reco, "m03", "summary.md") == text, cast()
     reco.quit()
     return "тема, имена, итоги и замена встречи записаны, возврат вернул файлы"
 
@@ -974,6 +992,7 @@ LOOK = {
     "объединить": lambda: shots(
         "look-merge", WIDE, {"open": "--meeting {m22}"}, {"press": "Ещё", "shot": "j1-меню"}, {"press": "Объединить с предыдущей…", "wait": 900, "shot": "j2-объединить"},
         {"theme": "dark", "shot": "j3-тёмная"}, {"press": "Объединить", "wait": 900, "shot": "j4-готово"}, {"press": "Вернуть", "wait": 900}, pair="torn"),
+    "правки": edits,
     "голоса": voices,
     "страница человека": person,
     "запись": look_call,

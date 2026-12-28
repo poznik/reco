@@ -82,6 +82,7 @@ for (const s of ['apps', 'sound', 'text', 'voices', 'cal', 'keep', 'hooks']) for
 views.push('settings.html?s=voices&who=' + encodeURIComponent('Марина Осокина'));
 for (const c of ['none', 'offer', 'ready', 'load', 'wait', 'fail']) views.push(`settings.html?s=upd&case=upd-${c}`);
 for (const v of 'abv') for (const c of ['', 'edit', 'err']) views.push(`summary.html?v=${v}&case=${c}`);
+for (const v of ['now', 'a', 'b', 'a&card=2', 'b&open=1']) views.push(`voices.html?v=${v}`);
 for (const s of [1, 2, 3, 4, 5]) for (const c of ['', 'empty']) views.push(`setup.html?step=${s}&case=${c}`);
 for (const i of ['coral', 'ice', 'lime']) views.push(`logo.html?ink=${i}`);
 
@@ -159,6 +160,8 @@ tests.push(
   ['widget.html?case=rec', 'пауза открывает «Возобновить» и «Стоп», стоп сворачивает в кружок', `const a = !q('.t [data-act="stop"]'); act('pause-w'); const b = q('.t').textContent.includes('Пауза') && !!q('.t [data-act="stop"]'); act('pause-w'); const c = !q('.t [data-act="stop"]'); act('pause-w'); act('stop'); q('.t').getAnimations().forEach(x => x.finish()); return a && b && c && !q('.t.on') && q('.t').offsetWidth <= 40`],
   ['widget.html?case=ending', 'запись закрылась посреди правки, имя не теряется', `act('open'); q('#own').value = 'Моё имя'; S.end = 1; const kept = await till(() => q('#app').textContent.includes('Запись закрыта')) && q('#own').value === 'Моё имя'; act('save'); return kept && recs[0].own === 'Моё имя' && !q('.w')`],
   ['widget.html?case=two', 'у каждого созвона своё имя', `act('open', '[data-id="b"]'); act('pick', '[data-arg="e4"]'); const n = [...document.querySelectorAll('.name')].map(e => e.title); return n[0].startsWith('Согласование') && n[1] === 'Набор сезонных смен'`],
+  ['voices.html?v=now', 'два голоса с одним именем складываются в строку и делятся обратно', `const n = () => document.querySelectorAll('.track').length, was = n(); act('way', '[data-arg="a"]'); const one = n(); act('card', '[data-arg="2"]'); act('apart', '[data-arg="5"]'); return was === 6 && one === 5 && n() === 6 && q('.lane-names').textContent.includes('Собеседник 5')`],
+  ['voices.html?v=b', 'строка раскрывает голоса, новое имя получают оба', `act('twist'); const n = document.querySelectorAll('.track').length; act('card', '[data-arg="5"]'); q('#name').value = 'Тимур Новый'; act('apply'); return n === 7 && !q('#app').textContent.includes('Бережной') && document.querySelectorAll('.lane-names .who').length === 4`],
   ['live.html?', 'слова дописываются в ленте и над виджетом, показанное не меняется', `const f = () => q('.feed').textContent, a = f(); return !!q('.cap-line') && await till(() => f().length > a.length + 20) && f().startsWith(a)`],
   ['live.html?', 'пауза останавливает текст и убирает фразы, «Продолжить» идёт с того же места', `act('pause'); const a = q('.feed').textContent; await z(700); const same = q('.feed').textContent === a && !q('.cap-line'); act('pause'); return same && await till(() => q('.feed').textContent.length > a.length) && q('.feed').textContent.startsWith(a)`],
   ['live.html?', 'фразы выключаются отдельно от ленты', `act('pops'); await z(200); const a = !q('.cap-line') && !!q('.utter'); act('pops'); return a && await till(() => q('.cap-line'))`],

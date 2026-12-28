@@ -78,11 +78,11 @@ public sealed partial class Player
 
     // ---------- дорожки ----------
 
-    /// <summary>Собеседники, самые говорящие сначала.</summary>
+    /// <summary>Собеседники, самые говорящие сначала. Голоса одного человека складываются, в списке первый из них.</summary>
     private static List<string> ByTalk(Meeting m)
     {
-        var talk = m.Lines.GroupBy(l => l.Who).ToDictionary(g => g.Key, g => g.Sum(l => l.End - l.Start));
-        return [.. m.Voices.Select(v => v.Id).OrderByDescending(id => talk.GetValueOrDefault(id))];
+        var talk = m.Lines.GroupBy(l => m.Lead(l.Who)).ToDictionary(g => g.Key, g => g.Sum(l => l.End - l.Start));
+        return [.. m.Voices.Select(v => m.Lead(v.Id)).Distinct().OrderByDescending(id => talk.GetValueOrDefault(id))];
     }
 
     /// <summary>Кого не видно, пока дорожки свёрнуты.</summary>
@@ -134,7 +134,7 @@ public sealed partial class Player
         Add(Lane("me"), "me", l => l.Who == "me");
         foreach (var id in others.Take(others.Count - rest.Count))
         {
-            Add(Lane(id), Paint.Voice(id), l => l.Who == id);
+            Add(Lane(id), Paint.Voice(id), l => m.Lead(l.Who) == id);
         }
 
         if (others.Count + 1 > Lanes)
@@ -142,7 +142,7 @@ public sealed partial class Player
             var text = rest.Count > 0 ? $"Ещё {Say.Count(rest.Count, "человек", "человека", "человек")}" : "Свернуть";
             var more = Ui.Plain(Ui.Row(6, Ui.Icon(rest.Count > 0 ? Glyph.Down : Glyph.Up, 12, "text2"), Ui.Text(text, color: "text2", wrap: false)), () => { open = !open; Show(); });
             more.HorizontalAlignment = HorizontalAlignment.Left;
-            Add(more.Named(text), rest.Count > 0 ? "rest" : null, l => rest.Contains(l.Who));
+            Add(more.Named(text), rest.Count > 0 ? "rest" : null, l => rest.Contains(m.Lead(l.Who)));
         }
 
         track.Height = rows.Count * (Tall + Gap) - Gap;

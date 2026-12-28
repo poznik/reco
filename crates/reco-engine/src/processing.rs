@@ -377,24 +377,31 @@ impl Queue {
         self.shared.recognize(why, dropped, self.work().now.map(|n| n.folder))
     }
 
-    /// Человек назвал собеседника. Ответ — прежние файлы встречи, а в `more` — другие встречи,
-    /// которые изменились вслед за ней.
+    /// Человек назвал собеседника. `who` — голос или несколько через запятую, когда это один человек.
+    /// Ответ — прежние файлы встречи, а в `more` — другие встречи, которые изменились вслед за ней.
     pub fn name(&self, folder: &Path, who: &str, name: Option<&str>) -> Result<Value, String> {
         let _one = guard(&self.shared.swaps);
-        let was = library::name_of(folder, who);
-        let mut undo = library::set_name(folder, who, name).map_err(|e| e.to_string())?;
-        let dropped = was.filter(|was| Some(was.as_str()) != name).into_iter().collect();
+        let mut undo = json!({});
+        let mut dropped = BTreeSet::new();
+        for who in who.split(',') {
+            let was = library::name_of(folder, who);
+            match library::set_name(folder, who, name) {
+                Ok(old) => earlier(&mut undo, &old),
+                Err(e) => {
+                    // назвать половину голосов человека хуже, чем ни одного
+                    library::restore(folder, &undo).map_err(|e| e.to_string())?;
+                    return Err(e.to_string());
+                }
+            }
+            dropped.extend(was.filter(|was| Some(was.as_str()) != name));
+        }
         let report = self.recognize("name", dropped);
         let id = name_of(folder);
         let mut more = Vec::new();
         for change in report.changed {
             if change.id == id {
                 // в этой же встрече узнался ещё один голос
-                for (file, old) in change.files.as_object().into_iter().flatten() {
-                    if undo.get(file).is_none() {
-                        undo[file] = old.clone();
-                    }
-                }
+                earlier(&mut undo, &change.files);
             } else {
                 self.send(Order::Updated(folder.with_file_name(&change.id)));
                 more.push(json!({ "id": change.id, "files": change.files }));
@@ -1449,6 +1456,15 @@ fn run_hook(
             return Err(format!("не уложился в {} с", limit.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Дополняет прежние файлы встречи теми, что изменила следующая правка. Вид до первой правки остаётся.
+fn earlier(undo: &mut Value, more: &Value) {
+    for (file, old) in more.as_object().into_iter().flatten() {
+        if undo.get(file).is_none() {
+            undo[file] = old.clone();
+        }
     }
 }
 

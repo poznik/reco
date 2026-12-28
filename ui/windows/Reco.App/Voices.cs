@@ -99,7 +99,7 @@ public sealed partial class Player
     }
 
     /// <summary>Кнопка «послушать». <paramref name="words"/> — со словом, иначе один значок.</summary>
-    public Button Sayer(string place, string who, double side = 32, bool words = false)
+    public Button Sayer(string place, string who, double side = 32, bool words = false, string? called = null)
     {
         var sign = Ui.Icon(Glyph.Play, words ? 14 : side < 24 ? 10 : 16, side < 24 ? "text2" : "text");
         var label = new TextBlock { Text = "Послушать" };
@@ -110,7 +110,7 @@ public sealed partial class Player
             var on = Saying == who;
             sign.Glyph = on ? Glyph.Stop : Glyph.Play;
             label.Text = on ? "Остановить" : "Послушать";
-            button.Named(on ? "Остановить" : "Послушать голос", tip: true).Named($"{(on ? "Остановить" : "Послушать голос")}: {meeting.Data?.Name(who)}");
+            button.Named(on ? "Остановить" : "Послушать голос", tip: true).Named($"{(on ? "Остановить" : "Послушать голос")}: {called ?? meeting.Data?.Name(who)}");
         });
         return button;
     }
@@ -155,7 +155,52 @@ public sealed partial class MeetingView
     {
         var voice = Data!.Voices.Find(v => v.Id == who);
         var same = voice?.Name == name;
-        Edit("name", same ? "Имя подтверждено, голос запомнен точнее" : $"{Data.Name(who)} теперь {name}", ("who", who), ("name", name));
+        Edit("name", same ? "Имя подтверждено, голос запомнен точнее" : $"{Data.Name(who)} теперь {name}", ("who", string.Join(',', Data.Same(who))), ("name", name));
+    }
+
+    /// <summary>Один из голосов человека в карточке: послушать и отделить, если это другой человек.</summary>
+    private StackPanel Part(string who, int n, Flyout card)
+    {
+        var data = Data!;
+        var all = Math.Max(.1, data.Lines.Sum(l => l.End - l.Start));
+        var part = data.Lines.Where(l => l.Who == who).Sum(l => l.End - l.Start) / all;
+        var other = Ui.Push("Это другой человек", () => { card.Hide(); Apart(who); }).Named($"Это другой человек: голос {n}");
+        return Ui.Column(6, new Border { Height = 1, Background = Paint.Of("divider") },
+            Ui.Columns(8, "* auto", Ui.Text($"Голос {n}", bold: true), Ui.Text($"{part * 100:0} %", 12, "text2", wrap: false)), Listen(who, $"голос {n}"), other);
+    }
+
+    /// <summary>Снимает имя с одного голоса и больше его здесь не предлагает. В итогах голоса не различить, имя там остаётся.</summary>
+    private void Apart(string who) => shell.Try(async () =>
+    {
+        var (id, name) = (Id, Data!.Name(who));
+        var kept = Told(name) ? $", в итогах осталось «{name}»" : "";
+        Task Refused(bool on) => Api.Ask("refuse", ("id", id), ("who", who), ("name", name), ("on", on));
+        await Refused(true);
+        JsonNode? undo;
+        try
+        {
+            undo = await Api.Ask("name", ("id", id), ("who", who));
+        }
+        catch
+        {
+            await Refused(false);
+            throw;
+        }
+
+        Changed();
+        shell.Toast($"Голос отделён от «{name}»{kept}", "Вернуть", () => shell.Try(async () =>
+        {
+            await Api.Ask("restore", ("id", id), ("files", undo?.DeepClone()));
+            await Refused(false);
+            Changed();
+        }));
+    });
+
+    /// <summary>Есть ли имя в итогах.</summary>
+    private bool Told(string name)
+    {
+        bool In(JsonNode? n) => n switch { null => false, JsonArray a => a.Any(In), JsonObject o => o.Any(p => In(p.Value)), _ => n.ToString().Contains(name) };
+        return In(Data!.Sections);
     }
 
     private void Refuse(string who, string name) => shell.Try(async () =>
@@ -176,9 +221,9 @@ public sealed partial class MeetingView
         ? $", и ещё в {Say.Count(n, "другой встрече", "других встречах", "других встречах")}" : "";
 
     /// <summary>Послушать и прочитать фразу в карточке «Кто это?».</summary>
-    private Grid? Listen(string who)
+    /// <param name="called">Как назвать голос вслух, когда имя у нескольких общее.</param>
+    private Grid? Listen(string who, string? called = null)
     {
-        player.NewSayers("card");
         if (!player.CanSay(who))
         {
             return null;
@@ -186,7 +231,7 @@ public sealed partial class MeetingView
 
         var (words, place) = (Ui.Text("", lines: 2), Ui.Text("", 12, "text3"));
         player.OnSay("card", () => (words.Text, place.Text) = player.Quote(who));
-        var button = player.Sayer("card", who);
+        var button = player.Sayer("card", who, called: called);
         button.VerticalAlignment = VerticalAlignment.Top;
         return Ui.Columns(8, "auto *", button, Ui.Column(2, words, place));
     }
